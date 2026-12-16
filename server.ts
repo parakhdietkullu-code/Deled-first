@@ -33,12 +33,13 @@ const AUTH_PATH = path.join(DATA_DIR, 'diet_kullu_auth.json');
 
 interface AuthStore {
   adminPasswordHash?: string;
+  traineeTabPasswordHash?: string;
   facultyCredentials: Record<string, string>;
   traineeCredentials: Record<string, string>;
 }
 
 interface SessionInfo {
-  role: 'ADMIN' | 'FACULTY' | 'TRAINEE';
+  role: 'ADMIN' | 'FACULTY' | 'TRAINEE' | 'TRAINEE_TAB';
   name: string;
   facultyId?: string;
   traineeId?: string;
@@ -95,6 +96,10 @@ function loadAuthStore(): AuthStore {
         adminPasswordHash:
           typeof parsed.adminPasswordHash === 'string'
             ? parsed.adminPasswordHash
+            : undefined,
+        traineeTabPasswordHash:
+          typeof parsed.traineeTabPasswordHash === 'string'
+            ? parsed.traineeTabPasswordHash
             : undefined,
         facultyCredentials:
           parsed.facultyCredentials && typeof parsed.facultyCredentials === 'object'
@@ -187,6 +192,11 @@ async function startServer() {
   const isAdminConfigured = (): boolean =>
     Boolean(getEnvAdminPasscode() || authStore.adminPasswordHash);
 
+  const getEnvTraineeTabPasscode = (): string =>
+    (process.env.TRAINEE_TAB_PASSWORD || '').trim();
+  const isTraineeTabConfigured = (): boolean =>
+    Boolean(getEnvTraineeTabPasscode() || authStore.traineeTabPasswordHash);
+
   function extractBearerToken(req: express.Request): string | null {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
@@ -227,6 +237,14 @@ async function startServer() {
     }
   }
 
+  function revokeTraineeTabSessions(): void {
+    for (const [token, sess] of sessions.entries()) {
+      if (sess.role === 'TRAINEE_TAB') {
+        sessions.delete(token);
+      }
+    }
+  }
+
   const requireAdmin: express.RequestHandler = (req, res, next) => {
     const sess = getSession(req);
     if (!sess || sess.role !== 'ADMIN') {
@@ -256,6 +274,8 @@ async function startServer() {
     res.json({
       adminConfigured: isAdminConfigured(),
       adminEnvLocked: Boolean(getEnvAdminPasscode()),
+      traineeTabConfigured: isTraineeTabConfigured(),
+      traineeTabEnvLocked: Boolean(getEnvTraineeTabPasscode()),
       facultyCount: state.faculty.length,
     });
   });
@@ -416,7 +436,102 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/trainee-tab/setup', (req, res) => {
+    if (isTraineeTabConfigured()) {
+      res.status(403).json({
+        ok: false,
+        error: 'Trainees tab lock password is already configured. Unlock using the lock password.',
+      });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    if (typeof password !== 'string' || password.trim().length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'Trainees tab lock password must be at least 6 characters.',
+      });
+      return;
+    }
+    authStore.traineeTabPasswordHash = hashPassword(password.trim());
+    saveAuthStore(authStore);
+    const token = createSession({
+      role: 'TRAINEE_TAB',
+      name: 'Trainees Tab Access',
+    });
+    res.json({
+      ok: true,
+      token,
+      traineeTabConfigured: true,
+      traineeTabEnvLocked: false,
+    });
+  });
+
+  app.post('/api/auth/trainee-tab/login', (req, res) => {
+    const { password } = req.body as { password?: string };
+    if (typeof password !== 'string' || !password.trim()) {
+      res.status(400).json({ ok: false, error: 'Enter the Trainees tab lock password.' });
+      return;
+    }
+    const envPass = getEnvTraineeTabPasscode();
+    let valid = false;
+    if (envPass) {
+      valid = verifyEnvPasscode(password.trim(), envPass);
+    } else if (authStore.traineeTabPasswordHash) {
+      valid = verifyPassword(password.trim(), authStore.traineeTabPasswordHash);
+    } else {
+      res.status(400).json({
+        ok: false,
+        error: 'Trainees tab lock password is not configured yet.',
+      });
+      return;
+    }
+
+    if (!valid) {
+      res.status(401).json({ ok: false, error: 'Incorrect Trainees tab lock password.' });
+      return;
+    }
+
+    const token = createSession({
+      role: 'TRAINEE_TAB',
+      name: 'Trainees Tab Access',
+    });
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/auth/trainee-tab/set-password', requireStaff, (req, res) => {
+    if (getEnvTraineeTabPasscode()) {
+      res.status(400).json({
+        ok: false,
+        error: 'Trainees tab lock password is managed by server environment configuration (TRAINEE_TAB_PASSWORD).',
+      });
+      return;
+    }
+    const { newPassword } = req.body as { newPassword?: string };
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'Trainees tab lock password must be at least 6 characters.',
+      });
+      return;
+    }
+    authStore.traineeTabPasswordHash = hashPassword(newPassword.trim());
+    saveAuthStore(authStore);
+    revokeTraineeTabSessions();
+    res.json({ ok: true, traineeTabConfigured: true, traineeTabEnvLocked: false });
+  });
+
   app.post('/api/auth/trainee/login', (req, res) => {
+    if (isTraineeTabConfigured()) {
+      const tabSess = getSession(req);
+      if (!tabSess || tabSess.role !== 'TRAINEE_TAB') {
+        res.status(401).json({
+          ok: false,
+          error: 'Unlock the Trainees tab lock password first before signing in.',
+        });
+        return;
+      }
+    }
+
     const { rollNo, password, year } = req.body as {
       rollNo?: string;
       password?: string;

@@ -7,6 +7,7 @@ import {
   Compass,
   FileText,
   GraduationCap,
+  Lock,
   LogOut,
   MapPin,
   MessageSquare,
@@ -47,6 +48,7 @@ interface TraineePortalProps {
   onSectionChange: (section: string) => void;
   onRefreshState: (next: PortalState) => void;
   onLogoutTrainee: () => void;
+  onLockTraineeTab?: () => void;
   onOpenFacultyRoster?: () => void;
   onOpenAdminRoster?: () => void;
 }
@@ -68,6 +70,7 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
   onSectionChange,
   onRefreshState,
   onLogoutTrainee,
+  onLockTraineeTab,
   onOpenFacultyRoster,
   onOpenAdminRoster,
 }) => {
@@ -515,8 +518,18 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
             className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            Sign Out / Lock
+            Sign Out Trainee
           </button>
+          {onLockTraineeTab && (
+            <button
+              type="button"
+              onClick={onLockTraineeTab}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-[#1B365D] text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Lock Trainees Tab
+            </button>
+          )}
         </div>
       </aside>
 

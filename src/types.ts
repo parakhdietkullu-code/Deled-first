@@ -221,6 +221,8 @@ export interface TraineeSession {
 export interface AuthStatus {
   adminConfigured: boolean;
   adminEnvLocked: boolean;
+  traineeTabConfigured: boolean;
+  traineeTabEnvLocked: boolean;
   facultyCount: number;
 }
 

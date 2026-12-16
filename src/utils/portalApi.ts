@@ -28,6 +28,7 @@ const STATIC_AUTH_KEY = 'diet_kullu_static_auth_v1';
 
 interface StaticAuthStore {
   adminPasswordHash?: string;
+  traineeTabPasswordHash?: string;
   facultyCredentials: Record<string, string>;
   traineeCredentials: Record<string, string>;
 }
@@ -36,6 +37,7 @@ interface StaticAuthStore {
 let adminToken: string | null = null;
 let facultyToken: string | null = null;
 let traineeToken: string | null = null;
+let traineeTabToken: string | null = null;
 
 function generateTempPasswordLocal(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -78,6 +80,10 @@ function loadStaticAuth(): StaticAuthStore {
         adminPasswordHash:
           typeof parsed.adminPasswordHash === 'string'
             ? parsed.adminPasswordHash
+            : undefined,
+        traineeTabPasswordHash:
+          typeof parsed.traineeTabPasswordHash === 'string'
+            ? parsed.traineeTabPasswordHash
             : undefined,
         facultyCredentials:
           parsed.facultyCredentials && typeof parsed.facultyCredentials === 'object'
@@ -157,19 +163,20 @@ function appendSmsLocal(
 let hasApiServer: boolean | null = null;
 
 function resolveAuthToken(
-  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF' | 'TRAINEE'
+  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF' | 'TRAINEE' | 'TRAINEE_TAB'
 ): string | null {
   if (authScope === 'ADMIN') return adminToken;
   if (authScope === 'FACULTY') return facultyToken;
   if (authScope === 'STAFF') return facultyToken || adminToken;
   if (authScope === 'TRAINEE') return traineeToken;
+  if (authScope === 'TRAINEE_TAB') return traineeTabToken;
   return null;
 }
 
 async function tryServer<T>(
   url: string,
   options?: RequestInit,
-  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF' | 'TRAINEE'
+  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF' | 'TRAINEE' | 'TRAINEE_TAB'
 ): Promise<{ handled: boolean; ok: boolean; status: number; data: T | null }> {
   if (hasApiServer === false) {
     return { handled: false, ok: false, status: 0, data: null };
@@ -207,6 +214,8 @@ export async function apiGetAuthStatus(): Promise<AuthStatus> {
   return {
     adminConfigured: Boolean(auth.adminPasswordHash),
     adminEnvLocked: false,
+    traineeTabConfigured: Boolean(auth.traineeTabPasswordHash),
+    traineeTabEnvLocked: false,
     facultyCount: state.faculty.length,
   };
 }
@@ -391,6 +400,129 @@ export async function apiFacultyLogin(
   };
 }
 
+export async function apiTraineeTabSetup(password: string): Promise<{
+  ok: boolean;
+  error?: string;
+  traineeTabConfigured?: boolean;
+  traineeTabEnvLocked?: boolean;
+}> {
+  const clean = password.trim();
+  if (clean.length < 6) {
+    return {
+      ok: false,
+      error: 'Trainees tab lock password must be at least 6 characters.',
+    };
+  }
+
+  const srv = await tryServer<{
+    ok: boolean;
+    token?: string;
+    error?: string;
+    traineeTabConfigured?: boolean;
+    traineeTabEnvLocked?: boolean;
+  }>('/api/auth/trainee-tab/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: clean }),
+  });
+
+  if (srv.handled && srv.data) {
+    if (srv.ok && srv.data.token) {
+      traineeTabToken = srv.data.token;
+    }
+    return srv.data;
+  }
+
+  const auth = loadStaticAuth();
+  if (auth.traineeTabPasswordHash) {
+    return {
+      ok: false,
+      error: 'Trainees tab lock password is already configured. Please unlock using your password.',
+    };
+  }
+  auth.traineeTabPasswordHash = await hashPasswordLocal(clean);
+  saveStaticAuth(auth);
+  traineeTabToken = 'static-trainee-tab-session';
+  return { ok: true, traineeTabConfigured: true, traineeTabEnvLocked: false };
+}
+
+export async function apiTraineeTabLogin(password: string): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const clean = password.trim();
+  if (!clean) {
+    return { ok: false, error: 'Enter the Trainees tab lock password.' };
+  }
+
+  const srv = await tryServer<{ ok: boolean; token?: string; error?: string }>(
+    '/api/auth/trainee-tab/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: clean }),
+    }
+  );
+  if (srv.handled && srv.data) {
+    if (srv.ok && srv.data.token) {
+      traineeTabToken = srv.data.token;
+    }
+    return { ok: Boolean(srv.ok && srv.data.ok), error: srv.data.error };
+  }
+
+  const auth = loadStaticAuth();
+  if (!auth.traineeTabPasswordHash) {
+    return {
+      ok: false,
+      error: 'Trainees tab lock password is not configured yet.',
+    };
+  }
+  const valid = await verifyPasswordLocal(clean, auth.traineeTabPasswordHash);
+  if (!valid) {
+    return { ok: false, error: 'Incorrect Trainees tab lock password.' };
+  }
+  traineeTabToken = 'static-trainee-tab-session';
+  return { ok: true };
+}
+
+export async function apiTraineeTabSetPassword(
+  newPassword: string,
+  actorRole: 'ADMIN' | 'FACULTY' = 'ADMIN'
+): Promise<{ ok: boolean; error?: string }> {
+  const clean = newPassword.trim();
+  if (clean.length < 6) {
+    return {
+      ok: false,
+      error: 'Trainees tab lock password must be at least 6 characters.',
+    };
+  }
+
+  const srv = await tryServer<{ ok: boolean; error?: string }>(
+    '/api/auth/trainee-tab/set-password',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword: clean }),
+    },
+    actorRole
+  );
+  if (srv.handled && srv.data) {
+    if (srv.ok) {
+      traineeTabToken = null;
+    }
+    return srv.data;
+  }
+
+  if (actorRole === 'ADMIN' ? !adminToken : !facultyToken) {
+    return { ok: false, error: 'Admin or registered Teacher sign-in required.' };
+  }
+  const auth = loadStaticAuth();
+  auth.traineeTabPasswordHash = await hashPasswordLocal(clean);
+  saveStaticAuth(auth);
+  traineeTabToken = null;
+  return { ok: true };
+}
+
 export async function apiTraineeLogin(
   rollNo: string,
   password: string,
@@ -409,11 +541,15 @@ export async function apiTraineeLogin(
     token?: string;
     error?: string;
     trainee?: TraineeSession;
-  }>('/api/auth/trainee/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rollNo: cleanRoll, password, year }),
-  });
+  }>(
+    '/api/auth/trainee/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rollNo: cleanRoll, password, year }),
+    },
+    'TRAINEE_TAB'
+  );
   if (srv.handled && srv.data) {
     if (srv.ok && srv.data.token) {
       traineeToken = srv.data.token;
@@ -427,6 +563,12 @@ export async function apiTraineeLogin(
 
   const state = loadLocalState();
   const auth = loadStaticAuth();
+  if (auth.traineeTabPasswordHash && !traineeTabToken) {
+    return {
+      ok: false,
+      error: 'Unlock the Trainees tab lock password first before signing in.',
+    };
+  }
   const member = state.trainees.find(
     (t) => t.rollNo.toLowerCase() === cleanRoll.toLowerCase()
   );
@@ -452,7 +594,9 @@ export async function apiTraineeLogin(
   };
 }
 
-export async function apiLogout(role: 'ADMIN' | 'FACULTY' | 'TRAINEE'): Promise<void> {
+export async function apiLogout(
+  role: 'ADMIN' | 'FACULTY' | 'TRAINEE' | 'TRAINEE_TAB'
+): Promise<void> {
   await tryServer<{ ok: boolean }>(
     '/api/auth/logout',
     { method: 'POST' },
@@ -462,6 +606,8 @@ export async function apiLogout(role: 'ADMIN' | 'FACULTY' | 'TRAINEE'): Promise<
     adminToken = null;
   } else if (role === 'FACULTY') {
     facultyToken = null;
+  } else if (role === 'TRAINEE_TAB') {
+    traineeTabToken = null;
   } else {
     traineeToken = null;
   }

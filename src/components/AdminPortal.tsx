@@ -58,6 +58,7 @@ import {
   apiToggleHoliday,
   apiToggleInternshipWindow,
   apiToggleVerifyInternshipLog,
+  apiTraineeTabSetPassword,
   apiUpdateSmsConfig,
 } from '../utils/portalApi.ts';
 
@@ -67,7 +68,10 @@ interface AdminPortalProps {
   onSectionChange: (section: string) => void;
   onRefreshState: (next: PortalState) => void;
   adminEnvLocked: boolean;
+  traineeTabConfigured?: boolean;
+  traineeTabEnvLocked?: boolean;
   onLockAdmin: () => void;
+  onLockTraineeTab?: () => void;
   onAuthChanged?: () => void;
 }
 
@@ -84,7 +88,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onSectionChange,
   onRefreshState,
   adminEnvLocked,
+  traineeTabConfigured = false,
+  traineeTabEnvLocked = false,
   onLockAdmin,
+  onLockTraineeTab,
   onAuthChanged,
 }) => {
   // Absentee Sweep state
@@ -933,6 +940,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setAdminPassNotice('Admin password updated successfully.');
     } else {
       setAdminPassError(res.error || 'Failed to update Admin password.');
+    }
+  };
+
+  const [trTabPassForm, setTrTabPassForm] = useState({
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [showAdminTrTabPass, setShowAdminTrTabPass] = useState(false);
+  const [trTabPassNotice, setTrTabPassNotice] = useState<string | null>(null);
+  const [trTabPassError, setTrTabPassError] = useState<string | null>(null);
+
+  const handleSetTraineeTabPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrTabPassError(null);
+    setTrTabPassNotice(null);
+    const clean = trTabPassForm.newPassword.trim();
+    if (clean.length < 6) {
+      setTrTabPassError('Trainees tab lock password must be at least 6 characters.');
+      return;
+    }
+    if (clean !== trTabPassForm.confirmPassword.trim()) {
+      setTrTabPassError('New lock password and confirmation do not match.');
+      return;
+    }
+    const res = await apiTraineeTabSetPassword(clean, 'ADMIN');
+    if (res.ok) {
+      setTrTabPassForm({ newPassword: '', confirmPassword: '' });
+      onLockTraineeTab?.();
+      onAuthChanged?.();
+      setTrTabPassNotice(
+        'Trainees tab lock password saved. Both Trainee – Part I and Part II tabs are now locked with this password.'
+      );
+    } else {
+      setTrTabPassError(res.error || 'Failed to save Trainees tab lock password.');
     }
   };
 
@@ -3528,6 +3569,125 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               )}
               {adminPassNotice && (
                 <p className="text-xs font-medium text-emerald-700">{adminPassNotice}</p>
+              )}
+            </div>
+
+            {/* Trainees Tab Lock Password & Security Control */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <Lock className="w-4 h-4" />
+                    Trainees Tab Lock Password & Security (Part I & Part II)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {traineeTabConfigured
+                      ? 'Update the Trainees tab lock password required before trainees can sign in to Part I or Part II, or lock the Trainees tab immediately'
+                      : 'Create a lock password for the Trainee – Part I and Trainee – Part II tabs'}
+                  </p>
+                </div>
+                {onLockTraineeTab && traineeTabConfigured && (
+                  <button
+                    type="button"
+                    onClick={onLockTraineeTab}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#1B365D] hover:bg-slate-50 shrink-0 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Lock Trainees Tab Now
+                  </button>
+                )}
+              </div>
+
+              {traineeTabEnvLocked ? (
+                <p className="text-xs text-slate-700 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                  Trainees tab lock password is currently enforced by the server environment secret (<span className="font-mono font-semibold">TRAINEE_TAB_PASSWORD</span>). To change it, update the secret in environment settings and restart the server.
+                </p>
+              ) : (
+                <form
+                  onSubmit={handleSetTraineeTabPassword}
+                  className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end pt-2 border-t border-slate-100"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-700">
+                        {traineeTabConfigured
+                          ? 'New Trainees Tab Lock Password'
+                          : 'Create Trainees Tab Lock Password'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pw = generateSecureCredentialPassword();
+                          setTrTabPassForm({ newPassword: pw, confirmPassword: pw });
+                          setShowAdminTrTabPass(true);
+                        }}
+                        className="text-[11px] font-semibold text-[#1B365D] hover:underline cursor-pointer"
+                      >
+                        Generate
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        required
+                        minLength={6}
+                        type={showAdminTrTabPass ? 'text' : 'password'}
+                        value={trTabPassForm.newPassword}
+                        onChange={(e) =>
+                          setTrTabPassForm({
+                            ...trTabPassForm,
+                            newPassword: e.target.value,
+                          })
+                        }
+                        placeholder="Min 6 characters..."
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminTrTabPass((p) => !p)}
+                        aria-label={showAdminTrTabPass ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {showAdminTrTabPass ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <label className="text-xs font-medium text-slate-700">
+                    Confirm Lock Password
+                    <input
+                      required
+                      minLength={6}
+                      type={showAdminTrTabPass ? 'text' : 'password'}
+                      value={trTabPassForm.confirmPassword}
+                      onChange={(e) =>
+                        setTrTabPassForm({
+                          ...trTabPassForm,
+                          confirmPassword: e.target.value,
+                        })
+                      }
+                      placeholder="Re-enter lock password..."
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="py-2 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    {traineeTabConfigured
+                      ? 'Update Trainees Tab Lock'
+                      : 'Create Trainees Tab Lock Password'}
+                  </button>
+                </form>
+              )}
+
+              {trTabPassError && (
+                <p className="text-xs font-medium text-red-700">{trTabPassError}</p>
+              )}
+              {trTabPassNotice && (
+                <p className="text-xs font-medium text-emerald-700">{trTabPassNotice}</p>
               )}
             </div>
           </div>

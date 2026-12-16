@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileCheck2,
   KeyRound,
+  Lock,
   LogOut,
   Plus,
   RefreshCw,
@@ -33,6 +34,7 @@ import {
   apiBulkTrainees,
   apiResetTraineePassword,
   apiSaveAssignments,
+  apiTraineeTabSetPassword,
 } from '../utils/portalApi.ts';
 
 interface FacultyPortalProps {
@@ -43,6 +45,10 @@ interface FacultyPortalProps {
   onRefreshState: (next: PortalState) => void;
   onOpenAdminRoster?: () => void;
   onLogoutFaculty: () => void;
+  traineeTabConfigured?: boolean;
+  traineeTabEnvLocked?: boolean;
+  onAuthChanged?: () => void;
+  onLockTraineeTab?: () => void;
 }
 
 function generateSecureTraineePassword(): string {
@@ -59,9 +65,47 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
   onSectionChange,
   onRefreshState,
   onLogoutFaculty,
+  traineeTabConfigured = false,
+  traineeTabEnvLocked = false,
+  onAuthChanged,
+  onLockTraineeTab,
 }) => {
   const [selectedDate, setSelectedDate] = useState<string>('2026-12-16');
   const [liveYearFilter, setLiveYearFilter] = useState<'ALL' | 1 | 2>('ALL');
+
+  // Trainees Tab Lock Password Management
+  const [trTabPassInput, setTrTabPassInput] = useState('');
+  const [trTabPassConfirm, setTrTabPassConfirm] = useState('');
+  const [showTrTabPassInput, setShowTrTabPassInput] = useState(false);
+  const [trTabPassErr, setTrTabPassErr] = useState<string | null>(null);
+  const [trTabPassMsg, setTrTabPassMsg] = useState<string | null>(null);
+
+  const handleSetTraineeTabPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrTabPassErr(null);
+    setTrTabPassMsg(null);
+    const clean = trTabPassInput.trim();
+    if (clean.length < 6) {
+      setTrTabPassErr('Trainees tab lock password must be at least 6 characters.');
+      return;
+    }
+    if (clean !== trTabPassConfirm.trim()) {
+      setTrTabPassErr('Passwords do not match.');
+      return;
+    }
+    const res = await apiTraineeTabSetPassword(clean, 'FACULTY');
+    if (res.ok) {
+      setTrTabPassInput('');
+      setTrTabPassConfirm('');
+      onLockTraineeTab?.();
+      onAuthChanged?.();
+      setTrTabPassMsg(
+        'Trainees tab lock password saved. Both Trainee – Part I and Part II tabs now require this password first.'
+      );
+    } else {
+      setTrTabPassErr(res.error || 'Could not update Trainees tab lock password.');
+    }
+  };
 
   // Trainee Enrollment & Password Issuance State (Teacher Authority)
   const [traineeForm, setTraineeForm] = useState({
@@ -1122,6 +1166,116 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+
+            {/* Trainees Tab Lock Password Configuration */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <Lock className="w-4 h-4" />
+                    Trainees Tab Lock Password (Part I & Part II)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {traineeTabConfigured
+                      ? 'A shared Trainees Tab Lock Password is active. Update it here or lock the Trainees tabs immediately.'
+                      : 'Create a lock password to protect access to the Trainee – Part I and Trainee – Part II tabs.'}
+                  </p>
+                </div>
+                {onLockTraineeTab && traineeTabConfigured && (
+                  <button
+                    type="button"
+                    onClick={onLockTraineeTab}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#1B365D] hover:bg-slate-50 shrink-0 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Lock Trainees Tab Now
+                  </button>
+                )}
+              </div>
+
+              {traineeTabEnvLocked ? (
+                <p className="text-xs text-slate-700 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                  Trainees tab lock password is enforced by server environment configuration (<span className="font-mono font-semibold">TRAINEE_TAB_PASSWORD</span>).
+                </p>
+              ) : (
+                <form
+                  onSubmit={handleSetTraineeTabPassword}
+                  className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end pt-2 border-t border-slate-100"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-700">
+                        {traineeTabConfigured
+                          ? 'New Trainees Tab Lock Password'
+                          : 'Create Trainees Tab Lock Password'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pw = generateSecureTraineePassword();
+                          setTrTabPassInput(pw);
+                          setTrTabPassConfirm(pw);
+                          setShowTrTabPassInput(true);
+                        }}
+                        className="text-[11px] font-semibold text-[#1B365D] hover:underline cursor-pointer"
+                      >
+                        Generate
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        required
+                        minLength={6}
+                        type={showTrTabPassInput ? 'text' : 'password'}
+                        value={trTabPassInput}
+                        onChange={(e) => setTrTabPassInput(e.target.value)}
+                        placeholder="Min 6 characters..."
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowTrTabPassInput((p) => !p)}
+                        aria-label={showTrTabPassInput ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {showTrTabPassInput ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <label className="text-xs font-medium text-slate-700">
+                    Confirm Lock Password
+                    <input
+                      required
+                      minLength={6}
+                      type={showTrTabPassInput ? 'text' : 'password'}
+                      value={trTabPassConfirm}
+                      onChange={(e) => setTrTabPassConfirm(e.target.value)}
+                      placeholder="Re-enter lock password..."
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="py-2 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    {traineeTabConfigured
+                      ? 'Update Trainees Tab Lock'
+                      : 'Create Trainees Tab Lock'}
+                  </button>
+                </form>
+              )}
+
+              {trTabPassErr && (
+                <p className="text-xs font-medium text-red-700">{trTabPassErr}</p>
+              )}
+              {trTabPassMsg && (
+                <p className="text-xs font-medium text-emerald-700">{trTabPassMsg}</p>
               )}
             </div>
           </div>

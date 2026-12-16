@@ -31,6 +31,8 @@ import {
   apiGetAuthStatus,
   apiLogout,
   apiTraineeLogin,
+  apiTraineeTabLogin,
+  apiTraineeTabSetup,
 } from './utils/portalApi.ts';
 
 export default function App() {
@@ -43,10 +45,13 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     adminConfigured: false,
     adminEnvLocked: false,
+    traineeTabConfigured: false,
+    traineeTabEnvLocked: false,
     facultyCount: 0,
   });
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [facultySession, setFacultySession] = useState<FacultySession | null>(null);
+  const [traineeTabUnlocked, setTraineeTabUnlocked] = useState(false);
   const [traineeSession, setTraineeSession] = useState<TraineeSession | null>(null);
 
   // Admin lock / first-run setup form
@@ -55,6 +60,13 @@ export default function App() {
   const [showAdminPass, setShowAdminPass] = useState(false);
   const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
   const [adminAuthBusy, setAdminAuthBusy] = useState(false);
+
+  // Trainees tab lock / first-run setup form
+  const [trTabPasswordInput, setTrTabPasswordInput] = useState('');
+  const [trTabConfirmInput, setTrTabConfirmInput] = useState('');
+  const [showTrTabPass, setShowTrTabPass] = useState(false);
+  const [trTabAuthError, setTrTabAuthError] = useState<string | null>(null);
+  const [trTabAuthBusy, setTrTabAuthBusy] = useState(false);
 
   // Faculty login form
   const [facLoginIdInput, setFacLoginIdInput] = useState('');
@@ -119,6 +131,7 @@ export default function App() {
     setAdminAuthError(null);
     setFacAuthError(null);
     setTrAuthError(null);
+    setTrTabAuthError(null);
   };
 
   const handleAdminSetupSubmit = async (e: React.FormEvent) => {
@@ -185,6 +198,55 @@ export default function App() {
     setFacultySession(null);
     setFacPasswordInput('');
     setFacAuthError(null);
+  };
+
+  const handleTraineeTabSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrTabAuthError(null);
+    if (trTabPasswordInput.trim().length < 6) {
+      setTrTabAuthError('Trainees tab lock password must be at least 6 characters.');
+      return;
+    }
+    if (trTabPasswordInput.trim() !== trTabConfirmInput.trim()) {
+      setTrTabAuthError('Passwords do not match.');
+      return;
+    }
+    setTrTabAuthBusy(true);
+    const res = await apiTraineeTabSetup(trTabPasswordInput);
+    setTrTabAuthBusy(false);
+    if (res.ok) {
+      setTrTabPasswordInput('');
+      setTrTabConfirmInput('');
+      setTraineeTabUnlocked(true);
+      await refreshAuthStatus();
+    } else {
+      setTrTabAuthError(res.error || 'Could not configure Trainees tab lock password.');
+    }
+  };
+
+  const handleTraineeTabUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrTabAuthError(null);
+    setTrTabAuthBusy(true);
+    const res = await apiTraineeTabLogin(trTabPasswordInput);
+    setTrTabAuthBusy(false);
+    if (res.ok) {
+      setTrTabPasswordInput('');
+      setTraineeTabUnlocked(true);
+    } else {
+      setTrTabAuthError(res.error || 'Incorrect Trainees tab lock password.');
+    }
+  };
+
+  const handleLockTraineeTab = async () => {
+    await apiLogout('TRAINEE_TAB');
+    await apiLogout('TRAINEE');
+    setTraineeTabUnlocked(false);
+    setTraineeSession(null);
+    setTrTabPasswordInput('');
+    setTrPassInput('');
+    setTrTabAuthError(null);
+    setTrAuthError(null);
   };
 
   const handleTraineeLoginSubmit = async (e: React.FormEvent, targetYear: 1 | 2) => {
@@ -355,13 +417,13 @@ export default function App() {
                         id: 'TRAINEE_PART_1' as const,
                         label: 'Trainee – Part I',
                         icon: GraduationCap,
-                        locked: !traineeSession || traineeSession.year !== 1,
+                        locked: !traineeTabUnlocked || !traineeSession || traineeSession.year !== 1,
                       },
                       {
                         id: 'TRAINEE_PART_2' as const,
                         label: 'Trainee – Part II',
                         icon: Building2,
-                        locked: !traineeSession || traineeSession.year !== 2,
+                        locked: !traineeTabUnlocked || !traineeSession || traineeSession.year !== 2,
                       },
                     ]
                   ).map((item) => {
@@ -607,7 +669,10 @@ export default function App() {
             onSectionChange={setAdminSection}
             onRefreshState={setState}
             adminEnvLocked={authStatus.adminEnvLocked}
+            traineeTabConfigured={authStatus.traineeTabConfigured}
+            traineeTabEnvLocked={authStatus.traineeTabEnvLocked}
             onLockAdmin={handleLockAdmin}
+            onLockTraineeTab={handleLockTraineeTab}
             onAuthChanged={refreshAuthStatus}
           />
         ) : role === 'FACULTY' && !facultySession ? (
@@ -621,7 +686,7 @@ export default function App() {
                   Faculty / Teacher Sign-In Required
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  Enter the Login ID and Password issued by Admin to approve assignments, view attendance, and view Admin-approved leaves. All other approvals (leave decisions, diary verification, roster & school allocation) remain with Admin.
+                  Enter the Login ID and Password issued by Admin to enroll trainees & issue passwords, approve assignments, view attendance, and view Admin-approved leaves.
                 </p>
               </div>
             </div>
@@ -708,6 +773,10 @@ export default function App() {
               setAdminSection('roster');
             }}
             onLogoutFaculty={handleLogoutFaculty}
+            traineeTabConfigured={authStatus.traineeTabConfigured}
+            traineeTabEnvLocked={authStatus.traineeTabEnvLocked}
+            onAuthChanged={refreshAuthStatus}
+            onLockTraineeTab={handleLockTraineeTab}
           />
         ) : (
           (() => {
@@ -716,7 +785,7 @@ export default function App() {
               (t) => t.year === targetYear
             ).length;
 
-            if (!traineeSession || traineeSession.year !== targetYear) {
+            if (!traineeTabUnlocked) {
               return (
                 <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
                   <div className="flex items-start gap-3">
@@ -725,12 +794,155 @@ export default function App() {
                     </div>
                     <div>
                       <h2 className="text-base font-bold text-[#1B365D]">
-                        Trainee Portal (Part {targetYear === 1 ? 'I' : 'II'}) — Password Required
+                        {authStatus.traineeTabConfigured
+                          ? `Trainees Tab Locked (Part ${targetYear === 1 ? 'I' : 'II'}) — Password Required`
+                          : 'First-Time Trainees Tab Lock Setup'}
                       </h2>
                       <p className="text-xs text-slate-600 mt-1">
-                        Enter your Roll No. and the Password issued by your Teacher / Faculty to unlock geo-fenced attendance, leave applications, internship diaries, and course assignments.
+                        {authStatus.traineeTabConfigured
+                          ? 'Enter the Trainees Tab Lock Password to unlock the Part I & Part II trainee sign-in screen.'
+                          : 'Create the lock password for the Trainee – Part I and Part II tabs now to protect trainee access.'}
                       </p>
                     </div>
+                  </div>
+
+                  {!authStatus.traineeTabConfigured ? (
+                    <form onSubmit={handleTraineeTabSetupSubmit} className="space-y-4">
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Create Trainees Tab Lock Password (min 6 characters)
+                        </label>
+                        <div className="relative">
+                          <input
+                            required
+                            minLength={6}
+                            type={showTrTabPass ? 'text' : 'password'}
+                            value={trTabPasswordInput}
+                            onChange={(e) => setTrTabPasswordInput(e.target.value)}
+                            placeholder="Enter new Trainees tab lock password..."
+                            className="w-full rounded-lg border border-slate-300 px-3 py-2.5 pr-9 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowTrTabPass((p) => !p)}
+                            aria-label={showTrTabPass ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                          >
+                            {showTrTabPass ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="block text-xs font-medium text-slate-700">
+                        Confirm Trainees Tab Lock Password
+                        <input
+                          required
+                          minLength={6}
+                          type={showTrTabPass ? 'text' : 'password'}
+                          value={trTabConfirmInput}
+                          onChange={(e) => setTrTabConfirmInput(e.target.value)}
+                          placeholder="Re-enter Trainees tab lock password..."
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs"
+                        />
+                      </label>
+
+                      {trTabAuthError && (
+                        <p className="text-xs font-medium text-red-700">{trTabAuthError}</p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={trTabAuthBusy}
+                        className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+                      >
+                        {trTabAuthBusy
+                          ? 'Configuring Lock...'
+                          : 'Set Trainees Tab Lock Password & Unlock'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleTraineeTabUnlockSubmit} className="space-y-4">
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Trainees Tab Lock Password
+                        </label>
+                        <div className="relative">
+                          <input
+                            required
+                            type={showTrTabPass ? 'text' : 'password'}
+                            value={trTabPasswordInput}
+                            onChange={(e) => setTrTabPasswordInput(e.target.value)}
+                            placeholder="Enter Trainees tab lock password..."
+                            className="w-full rounded-lg border border-slate-300 px-3 py-2.5 pr-9 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowTrTabPass((p) => !p)}
+                            aria-label={showTrTabPass ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                          >
+                            {showTrTabPass ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {authStatus.traineeTabEnvLocked && (
+                        <p className="text-[11px] text-slate-500">
+                          Managed via server <span className="font-mono">TRAINEE_TAB_PASSWORD</span> configuration.
+                        </p>
+                      )}
+
+                      {trTabAuthError && (
+                        <p className="text-xs font-medium text-red-700">{trTabAuthError}</p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={trTabAuthBusy}
+                        className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+                      >
+                        {trTabAuthBusy ? 'Verifying...' : 'Unlock Trainees Tab'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            }
+
+            if (!traineeSession || traineeSession.year !== targetYear) {
+              return (
+                <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-lg bg-[#1B365D] text-white flex items-center justify-center shrink-0">
+                        <KeyRound className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-base font-bold text-[#1B365D]">
+                          Trainee Sign-In (Part {targetYear === 1 ? 'I' : 'II'})
+                        </h2>
+                        <p className="text-xs text-slate-600 mt-1">
+                          Enter your Roll No. and the personal Password issued by your Teacher / Faculty to access attendance, leaves, internship diaries, and assignments.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleLockTraineeTab}
+                      title="Lock Trainees Tab"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                    >
+                      <Lock className="w-3 h-3" />
+                      Lock Tab
+                    </button>
                   </div>
 
                   {traineeSession && traineeSession.year !== targetYear && (
@@ -803,7 +1015,7 @@ export default function App() {
                     >
                       {trAuthBusy
                         ? 'Signing In...'
-                        : `Unlock Trainee Part ${targetYear === 1 ? 'I' : 'II'} Portal`}
+                        : `Sign In to Trainee Part ${targetYear === 1 ? 'I' : 'II'}`}
                     </button>
                   </form>
 
@@ -838,6 +1050,7 @@ export default function App() {
                 onSectionChange={setTraineeSection}
                 onRefreshState={setState}
                 onLogoutTrainee={handleLogoutTrainee}
+                onLockTraineeTab={handleLockTraineeTab}
                 onOpenFacultyRoster={() => {
                   setRole('FACULTY');
                   setFacultySection('roster');
