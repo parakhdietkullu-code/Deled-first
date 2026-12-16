@@ -1,0 +1,10 @@
+{
+  "name": "Remix DIET Kullu – D.El.Ed. Academic Portal",
+  "description": "District Institute of Education and Training (DIET) Kullu, Jarad, H.P. – D.El.Ed. Trainee Geo-Fenced Attendance, Internship \u0026 SCERT Solan Academic Portal.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

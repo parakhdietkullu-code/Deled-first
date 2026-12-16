@@ -1,11 +1,33 @@
-<div align="center">
+# DIET Kullu – D.El.Ed. Academic, Attendance & Internship Portal
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+District Institute of Education and Training (DIET) Kullu, Jarad, Tehsil Bhunter, District Kullu (H.P.) — D.El.Ed. Trainee Geo-Fenced Attendance, Internship Monitoring & SCERT Solan Academic Portal.
 
-  <h1>Built with AI Studio</h2>
+## Features
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Geo-Fenced Attendance:** OpenStreetMap & Leaflet campus/school boundary verification (Jarad Campus & Practicing Schools) with morning Check-In / evening Check-Out time windows and breach logging.
+- **Role-Based Views:** Dedicated portals for **Admin (Principal / Nodal Officer)**, **Faculty / Lecturer**, **Trainee – Part I**, and **Trainee – Part II**.
+- **Academic & Internship Tracking:** SCERT Solan D.El.Ed. curriculum, assignment submission & internal marks entry, daily internship logs, and leave approval workflow.
+- **2026 H.P. Govt. & District Kullu Holiday Calendar:** Gazette, Restricted/Women's, and District Kullu Local Holidays with automatic attendance locks.
+- **Free Offline & Cloud Exports:** Client-side Excel (`.xlsx`), PDF muster rolls, offline JSON backup & restore, and optional Google Drive archiving.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Running Locally
 
-</div>
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+2. Start the development server:
+   ```bash
+   npm run dev
+   ```
+3. Build for production:
+   ```bash
+   npm run build
+   ```
+
+## Free Deployment (Netlify / Vercel / Cloudflare Pages)
+
+- **Build command:** `npm run build`
+- **Publish / Output directory:** `dist`
+- **Node version:** `22` (pre-configured in `netlify.toml`)
+- **Optional environment variables (`VITE_*`):** See `.env.example` if overriding the default Firebase/Google Drive OAuth configuration.
