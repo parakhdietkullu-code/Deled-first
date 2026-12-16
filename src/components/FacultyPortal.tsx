@@ -35,7 +35,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
   onRefreshState,
   onOpenAdminRoster,
 }) => {
-  const [selectedDate, setSelectedDate] = useState<string>('2026-12-15');
+  const [selectedDate, setSelectedDate] = useState<string>('2026-12-16');
   const [liveYearFilter, setLiveYearFilter] = useState<'ALL' | 1 | 2>('ALL');
 
   // Bulk Assignment Matrix State
@@ -347,7 +347,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
                           </td>
                           <td className="py-2.5 pr-3 text-slate-700">
                             {record?.locationName ||
-                              (trainee.year === 2
+                              (trainee.year === 2 && trainee.assignedSchoolId
                                 ? trainee.assignedSchoolName
                                 : 'DIET Kullu (Jarad, Bhunter)')}
                           </td>

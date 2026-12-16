@@ -460,42 +460,55 @@ async function startServer() {
       if (!raw.rollNo || !raw.name) return;
       const rollNo = String(raw.rollNo).trim();
       const year: 1 | 2 = Number(raw.year) === 2 ? 2 : 1;
-      const schoolMatch = state.geofences.find(
-        (g) =>
-          g.type === 'PRACTICING_SCHOOL' &&
-          (g.name.toLowerCase() === String(raw.assignedSchoolName || '').toLowerCase() ||
-            g.id === raw.assignedSchoolId)
-      );
+      const rawSchoolName = String(raw.assignedSchoolName || '').trim();
+      const hasExplicitSchool =
+        Boolean(raw.assignedSchoolId) ||
+        (rawSchoolName.length > 0 && rawSchoolName.toLowerCase() !== 'not allocated');
 
-      const schoolName =
-        schoolMatch?.name ||
-        String(raw.assignedSchoolName || 'GSSS Bhunter (Govt. Sr. Sec. School)').trim();
-      const schoolId = schoolMatch?.id || raw.assignedSchoolId || `sch-${rollNo.toLowerCase()}`;
-      const schoolLat =
-        typeof raw.schoolLat === 'number' && !Number.isNaN(raw.schoolLat)
-          ? raw.schoolLat
-          : schoolMatch?.lat || 31.8819;
-      const schoolLng =
-        typeof raw.schoolLng === 'number' && !Number.isNaN(raw.schoolLng)
-          ? raw.schoolLng
-          : schoolMatch?.lng || 77.1496;
-
-      if (!state.geofences.some((g) => g.id === schoolId)) {
-        state.geofences.push({
-          id: schoolId,
-          name: schoolName,
-          code: schoolId.toUpperCase().slice(0, 10),
-          type: 'PRACTICING_SCHOOL',
-          block: 'Kullu',
-          lat: schoolLat,
-          lng: schoolLng,
-          radiusMeters: 150,
-        });
-      }
+      const schoolMatch = hasExplicitSchool
+        ? state.geofences.find(
+            (g) =>
+              g.type === 'PRACTICING_SCHOOL' &&
+              (g.name.toLowerCase() === rawSchoolName.toLowerCase() ||
+                g.id === raw.assignedSchoolId)
+          )
+        : undefined;
 
       const existing = state.trainees.find(
         (t) => t.rollNo.toLowerCase() === rollNo.toLowerCase()
       );
+
+      let schoolId = existing?.assignedSchoolId || '';
+      let schoolName = existing?.assignedSchoolName || 'Not Allocated';
+      let schoolLat = existing?.schoolLat ?? 0;
+      let schoolLng = existing?.schoolLng ?? 0;
+
+      if (hasExplicitSchool) {
+        schoolName = schoolMatch?.name || rawSchoolName;
+        schoolId = schoolMatch?.id || raw.assignedSchoolId || `sch-${rollNo.toLowerCase()}`;
+        schoolLat =
+          typeof raw.schoolLat === 'number' && !Number.isNaN(raw.schoolLat) && raw.schoolLat !== 0
+            ? raw.schoolLat
+            : schoolMatch?.lat || 31.8842;
+        schoolLng =
+          typeof raw.schoolLng === 'number' && !Number.isNaN(raw.schoolLng) && raw.schoolLng !== 0
+            ? raw.schoolLng
+            : schoolMatch?.lng || 77.1453;
+
+        if (!state.geofences.some((g) => g.id === schoolId)) {
+          state.geofences.push({
+            id: schoolId,
+            name: schoolName,
+            code: schoolId.toUpperCase().slice(0, 10),
+            type: 'PRACTICING_SCHOOL',
+            block: 'Kullu',
+            lat: schoolLat,
+            lng: schoolLng,
+            radiusMeters: 150,
+          });
+        }
+      }
+
       if (existing) {
         existing.name = String(raw.name).trim();
         existing.year = year;
@@ -544,6 +557,49 @@ async function startServer() {
 
     saveState(state);
     res.json({ ok: true, added, updated, state });
+  });
+
+  app.post('/api/trainees/allocate-school', (req, res) => {
+    const { traineeIds, schoolId } = req.body as {
+      traineeIds?: string[];
+      schoolId?: string;
+    };
+    if (!Array.isArray(traineeIds) || traineeIds.length === 0) {
+      res.status(400).json({ ok: false, error: 'Select at least one trainee to allocate.' });
+      return;
+    }
+
+    const school = schoolId
+      ? state.geofences.find(
+          (g) => g.id === schoolId && g.type === 'PRACTICING_SCHOOL'
+        )
+      : null;
+
+    if (schoolId && !school) {
+      res.status(404).json({ ok: false, error: 'Selected internship school not found.' });
+      return;
+    }
+
+    const idSet = new Set(traineeIds);
+    let updatedCount = 0;
+    state.trainees.forEach((t) => {
+      if (!idSet.has(t.id)) return;
+      if (school) {
+        t.assignedSchoolId = school.id;
+        t.assignedSchoolName = school.name;
+        t.schoolLat = school.lat;
+        t.schoolLng = school.lng;
+      } else {
+        t.assignedSchoolId = '';
+        t.assignedSchoolName = 'Not Allocated';
+        t.schoolLat = 0;
+        t.schoolLng = 0;
+      }
+      updatedCount += 1;
+    });
+
+    saveState(state);
+    res.json({ ok: true, updatedCount, state });
   });
 
   app.delete('/api/trainees/:id', (req, res) => {
@@ -596,6 +652,30 @@ async function startServer() {
       });
     }
 
+    saveState(state);
+    res.json({ ok: true, state });
+  });
+
+  app.delete('/api/geofences/:id', (req, res) => {
+    const { id } = req.params;
+    const target = state.geofences.find((g) => g.id === id);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'Geofence / school not found.' });
+      return;
+    }
+    if (target.type === 'CAMPUS') {
+      res.status(400).json({ ok: false, error: 'Main DIET Kullu Campus geofence cannot be deleted.' });
+      return;
+    }
+    state.geofences = state.geofences.filter((g) => g.id !== id);
+    state.trainees.forEach((t) => {
+      if (t.assignedSchoolId === id) {
+        t.assignedSchoolId = '';
+        t.assignedSchoolName = 'Not Allocated';
+        t.schoolLat = 0;
+        t.schoolLng = 0;
+      }
+    });
     saveState(state);
     res.json({ ok: true, state });
   });

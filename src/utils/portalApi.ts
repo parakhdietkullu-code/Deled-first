@@ -19,7 +19,7 @@ import {
   haversineDistanceMeters,
 } from './attendanceUtils.ts';
 
-const STORAGE_KEY = 'diet_kullu_portal_state_v2';
+const STORAGE_KEY = 'diet_kullu_portal_state_v4';
 
 function loadLocalState(): PortalState {
   try {
@@ -466,39 +466,53 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
     if (!raw.rollNo || !raw.name) return;
     const rollNo = String(raw.rollNo).trim();
     const year: 1 | 2 = Number(raw.year) === 2 ? 2 : 1;
-    const schoolMatch = state.geofences.find(
-      (g) =>
-        g.type === 'PRACTICING_SCHOOL' &&
-        (g.name.toLowerCase() === String(raw.assignedSchoolName || '').toLowerCase() ||
-          g.id === raw.assignedSchoolId)
-    );
-    const schoolName =
-      schoolMatch?.name ||
-      String(raw.assignedSchoolName || 'GSSS Bhunter (Govt. Sr. Sec. School)').trim();
-    const schoolId = schoolMatch?.id || raw.assignedSchoolId || `sch-${rollNo.toLowerCase()}`;
-    const schoolLat =
-      typeof raw.schoolLat === 'number' && !Number.isNaN(raw.schoolLat)
-        ? raw.schoolLat
-        : schoolMatch?.lat || 31.8819;
-    const schoolLng =
-      typeof raw.schoolLng === 'number' && !Number.isNaN(raw.schoolLng)
-        ? raw.schoolLng
-        : schoolMatch?.lng || 77.1496;
+    const rawSchoolName = String(raw.assignedSchoolName || '').trim();
+    const hasExplicitSchool =
+      Boolean(raw.assignedSchoolId) ||
+      (rawSchoolName.length > 0 && rawSchoolName.toLowerCase() !== 'not allocated');
 
-    if (!state.geofences.some((g) => g.id === schoolId)) {
-      state.geofences.push({
-        id: schoolId,
-        name: schoolName,
-        code: schoolId.toUpperCase().slice(0, 10),
-        type: 'PRACTICING_SCHOOL',
-        block: 'Kullu',
-        lat: schoolLat,
-        lng: schoolLng,
-        radiusMeters: 150,
-      });
-    }
+    const schoolMatch = hasExplicitSchool
+      ? state.geofences.find(
+          (g) =>
+            g.type === 'PRACTICING_SCHOOL' &&
+            (g.name.toLowerCase() === rawSchoolName.toLowerCase() ||
+              g.id === raw.assignedSchoolId)
+        )
+      : undefined;
 
     const existing = state.trainees.find((t) => t.rollNo.toLowerCase() === rollNo.toLowerCase());
+
+    let schoolId = existing?.assignedSchoolId || '';
+    let schoolName = existing?.assignedSchoolName || 'Not Allocated';
+    let schoolLat = existing?.schoolLat ?? 0;
+    let schoolLng = existing?.schoolLng ?? 0;
+
+    if (hasExplicitSchool) {
+      schoolName = schoolMatch?.name || rawSchoolName;
+      schoolId = schoolMatch?.id || raw.assignedSchoolId || `sch-${rollNo.toLowerCase()}`;
+      schoolLat =
+        typeof raw.schoolLat === 'number' && !Number.isNaN(raw.schoolLat) && raw.schoolLat !== 0
+          ? raw.schoolLat
+          : schoolMatch?.lat || 31.8842;
+      schoolLng =
+        typeof raw.schoolLng === 'number' && !Number.isNaN(raw.schoolLng) && raw.schoolLng !== 0
+          ? raw.schoolLng
+          : schoolMatch?.lng || 77.1453;
+
+      if (!state.geofences.some((g) => g.id === schoolId)) {
+        state.geofences.push({
+          id: schoolId,
+          name: schoolName,
+          code: schoolId.toUpperCase().slice(0, 10),
+          type: 'PRACTICING_SCHOOL',
+          block: 'Kullu',
+          lat: schoolLat,
+          lng: schoolLng,
+          radiusMeters: 150,
+        });
+      }
+    }
+
     if (existing) {
       existing.name = String(raw.name).trim();
       existing.year = year;
@@ -546,6 +560,55 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
   });
   saveLocalState(state);
   return { ok: true, added, updated, state };
+}
+
+export async function apiAllocateInternshipSchool(payload: {
+  traineeIds: string[];
+  schoolId: string;
+}): Promise<{ ok: boolean; error?: string; updatedCount?: number; state: PortalState }> {
+  const srv = await tryServer<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    state: PortalState;
+  }>('/api/trainees/allocate-school', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+
+  const state = loadLocalState();
+  const school = payload.schoolId
+    ? state.geofences.find(
+        (g) => g.id === payload.schoolId && g.type === 'PRACTICING_SCHOOL'
+      )
+    : null;
+  if (payload.schoolId && !school) {
+    return { ok: false, error: 'Selected internship school not found.', state };
+  }
+  const idSet = new Set(payload.traineeIds);
+  let updatedCount = 0;
+  state.trainees.forEach((t) => {
+    if (!idSet.has(t.id)) return;
+    if (school) {
+      t.assignedSchoolId = school.id;
+      t.assignedSchoolName = school.name;
+      t.schoolLat = school.lat;
+      t.schoolLng = school.lng;
+    } else {
+      t.assignedSchoolId = '';
+      t.assignedSchoolName = 'Not Allocated';
+      t.schoolLat = 0;
+      t.schoolLng = 0;
+    }
+    updatedCount += 1;
+  });
+  saveLocalState(state);
+  return { ok: true, updatedCount, state };
 }
 
 export async function apiDeleteTrainee(id: string): Promise<{
@@ -603,6 +666,38 @@ export async function apiSaveGeofence(loc: Partial<GeofenceLocation>): Promise<{
       radiusMeters: loc.radiusMeters,
     });
   }
+  saveLocalState(state);
+  return { ok: true, state };
+}
+
+export async function apiDeleteGeofence(id: string): Promise<{
+  ok: boolean;
+  error?: string;
+  state: PortalState;
+}> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    `/api/geofences/${id}`,
+    { method: 'DELETE' }
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+  const state = loadLocalState();
+  const target = state.geofences.find((g) => g.id === id);
+  if (!target) return { ok: false, error: 'School not found.', state };
+  if (target.type === 'CAMPUS') {
+    return { ok: false, error: 'Main DIET Kullu Campus cannot be removed.', state };
+  }
+  state.geofences = state.geofences.filter((g) => g.id !== id);
+  state.trainees.forEach((t) => {
+    if (t.assignedSchoolId === id) {
+      t.assignedSchoolId = '';
+      t.assignedSchoolName = 'Not Allocated';
+      t.schoolLat = 0;
+      t.schoolLng = 0;
+    }
+  });
   saveLocalState(state);
   return { ok: true, state };
 }

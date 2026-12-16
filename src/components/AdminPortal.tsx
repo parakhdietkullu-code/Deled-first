@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import {
   BarChart3,
   BellRing,
+  Building2,
   Calendar,
   Check,
   CheckCircle2,
@@ -31,8 +32,10 @@ import { ReportExportModule } from './ReportExportModule.tsx';
 import {
   apiAbsenteeSweep,
   apiAddHoliday,
+  apiAllocateInternshipSchool,
   apiBulkTrainees,
   apiDecideLeave,
+  apiDeleteGeofence,
   apiDeleteHoliday,
   apiDeleteTrainee,
   apiResetState,
@@ -58,7 +61,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onRefreshState,
 }) => {
   // Absentee Sweep state
-  const [sweepDate, setSweepDate] = useState('2026-12-15');
+  const [sweepDate, setSweepDate] = useState('2026-12-16');
   const [sweepNotice, setSweepNotice] = useState<string | null>(null);
 
   const handleRunAbsenteeSweep = async () => {
@@ -93,14 +96,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     gender: 'Female' as 'Female' | 'Male',
     mobile: '',
     email: '',
-    assignedSchoolId: practicingSchools[0]?.id || 'sch-gsss-bhunter',
   });
   const [singleMsg, setSingleMsg] = useState<string | null>(null);
 
   const handleAddSingleTrainee = async (e: React.FormEvent) => {
     e.preventDefault();
     setSingleMsg(null);
-    const school = practicingSchools.find((s) => s.id === singleForm.assignedSchoolId);
     const yearNum: 1 | 2 = singleForm.year === '2' ? 2 : 1;
     const data = await apiBulkTrainees([
       {
@@ -113,17 +114,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         email:
           singleForm.email.trim() ||
           `${singleForm.rollNo.trim().toLowerCase()}@dietkullu.edu.in`,
-        assignedSchoolId: school?.id || 'sch-gsss-bhunter',
-        assignedSchoolName:
-          school?.name || 'GSSS Bhunter (Govt. Sr. Sec. School)',
-        schoolLat: school?.lat ?? 31.8819,
-        schoolLng: school?.lng ?? 77.1496,
+        assignedSchoolId: '',
+        assignedSchoolName: 'Not Allocated',
+        schoolLat: 0,
+        schoolLng: 0,
       },
     ]);
     if (data.ok && data.state) {
       onRefreshState(data.state);
       setSingleMsg(
-        `Enrolled ${singleForm.name.trim()} (${singleForm.rollNo.trim()}) into D.El.Ed. Part ${yearNum}.`
+        `Enrolled ${singleForm.name.trim()} (${singleForm.rollNo.trim()}) into D.El.Ed. Part ${yearNum}. Allocate an internship school in the Internship School Allocation tab.`
       );
       setSingleForm((prev) => ({
         ...prev,
@@ -175,12 +175,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             mobile: String(r['Mobile No.'] || r['Mobile'] || r['mobile'] || ''),
             email: String(r['Email'] || r['email'] || ''),
             assignedSchoolName: String(
-              r['Assigned Internship School'] ||
-                r['School'] ||
-                'GSSS Bhunter (Govt. Sr. Sec. School)'
-            ),
-            schoolLat: Number(r['School Lat'] || r['Lat'] || 31.8819),
-            schoolLng: Number(r['School Lng'] || r['Lng'] || 77.1496),
+              r['Assigned Internship School'] || r['School'] || ''
+            ).trim(),
+            schoolLat: Number(r['School Lat'] || r['Lat'] || 0),
+            schoolLng: Number(r['School Lng'] || r['Lng'] || 0),
           };
         })
         .filter((x) => x.rollNo && x.name);
@@ -203,9 +201,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         Gender: 'Female',
         'Mobile No.': '9816411001',
         Email: 'ananya.thakur@dietkullu.edu.in',
-        'Assigned Internship School': 'GPS Jarad (Govt. Primary School)',
-        'School Lat': 31.8861,
-        'School Lng': 77.1438,
       },
       {
         'Roll No.': 'DE24-201',
@@ -214,9 +209,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         Gender: 'Female',
         'Mobile No.': '9816522001',
         Email: 'diksha.verma@dietkullu.edu.in',
-        'Assigned Internship School': 'GSSS Bhunter (Govt. Sr. Sec. School)',
-        'School Lat': 31.8819,
-        'School Lng': 77.1496,
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sample);
@@ -437,7 +429,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  // Geofence Form State
+  // Geofence Form State (Campus + Practicing School Management)
   const [geoForm, setGeoForm] = useState({
     id: '',
     name: '',
@@ -464,7 +456,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     });
     if (data.ok && data.state) {
       onRefreshState(data.state);
-      setGeoMsg(`Saved geofence configuration for ${geoForm.name}.`);
+      setGeoMsg(`Saved location configuration for ${geoForm.name}.`);
       setGeoForm({
         id: '',
         name: '',
@@ -474,6 +466,118 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         lng: '77.1453',
         radiusMeters: '150',
       });
+    }
+  };
+
+  // Dedicated Internship School Allocation Tab State
+  const [schoolForm, setSchoolForm] = useState({
+    id: '',
+    name: '',
+    code: '',
+    block: 'Bhunter',
+    lat: '31.8842',
+    lng: '77.1453',
+    radiusMeters: '150',
+  });
+  const [schoolNotice, setSchoolNotice] = useState<string | null>(null);
+  const [allocFilterYear, setAllocFilterYear] = useState<'ALL' | 1 | 2>('ALL');
+  const [allocFilterStatus, setAllocFilterStatus] = useState<'ALL' | 'UNALLOCATED' | 'ALLOCATED'>('ALL');
+  const [allocSearch, setAllocSearch] = useState('');
+  const [selectedTraineeIds, setSelectedTraineeIds] = useState<string[]>([]);
+  const [bulkSchoolId, setBulkSchoolId] = useState<string>('');
+  const [rowSchoolSelections, setRowSchoolSelections] = useState<Record<string, string>>({});
+  const [allocNotice, setAllocNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (bulkSchoolId && !practicingSchools.some((s) => s.id === bulkSchoolId)) {
+      setBulkSchoolId(practicingSchools[0]?.id || '');
+    } else if (!bulkSchoolId && practicingSchools[0]) {
+      setBulkSchoolId(practicingSchools[0].id);
+    }
+  }, [practicingSchools, bulkSchoolId]);
+
+  useEffect(() => {
+    const nextRows: Record<string, string> = {};
+    state.trainees.forEach((t) => {
+      nextRows[t.id] = t.assignedSchoolId || '';
+    });
+    setRowSchoolSelections(nextRows);
+  }, [state.trainees]);
+
+  const handleSaveInternshipSchool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSchoolNotice(null);
+    const data = await apiSaveGeofence({
+      id: schoolForm.id || undefined,
+      name: schoolForm.name.trim(),
+      code: schoolForm.code.trim(),
+      type: 'PRACTICING_SCHOOL',
+      block: schoolForm.block.trim() || 'Kullu',
+      lat: Number(schoolForm.lat),
+      lng: Number(schoolForm.lng),
+      radiusMeters: Number(schoolForm.radiusMeters),
+    });
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setSchoolNotice(`Saved internship school "${schoolForm.name.trim()}".`);
+      setSchoolForm({
+        id: '',
+        name: '',
+        code: '',
+        block: 'Bhunter',
+        lat: '31.8842',
+        lng: '77.1453',
+        radiusMeters: '150',
+      });
+    }
+  };
+
+  const handleDeleteInternshipSchool = async (id: string, name: string) => {
+    setSchoolNotice(null);
+    const data = await apiDeleteGeofence(id);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setSchoolNotice(`Removed "${name}". Trainees previously assigned to it are now unallocated.`);
+    } else {
+      setSchoolNotice(data.error || 'Could not remove school.');
+    }
+  };
+
+  const filteredAllocTrainees = useMemo(() => {
+    const q = allocSearch.toLowerCase().trim();
+    return state.trainees.filter((t) => {
+      if (allocFilterYear !== 'ALL' && t.year !== allocFilterYear) return false;
+      const isAllocated = Boolean(t.assignedSchoolId);
+      if (allocFilterStatus === 'UNALLOCATED' && isAllocated) return false;
+      if (allocFilterStatus === 'ALLOCATED' && !isAllocated) return false;
+      if (q) {
+        return (
+          t.name.toLowerCase().includes(q) ||
+          t.rollNo.toLowerCase().includes(q) ||
+          t.assignedSchoolName.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [state.trainees, allocFilterYear, allocFilterStatus, allocSearch]);
+
+  const handleAllocateTrainees = async (traineeIds: string[], schoolId: string) => {
+    if (traineeIds.length === 0) return;
+    setAllocNotice(null);
+    const data = await apiAllocateInternshipSchool({ traineeIds, schoolId });
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      const schoolName = schoolId
+        ? practicingSchools.find((s) => s.id === schoolId)?.name || 'selected school'
+        : 'Not Allocated';
+      setAllocNotice(
+        schoolId
+          ? `Allocated "${schoolName}" to ${data.updatedCount ?? traineeIds.length} trainee(s).`
+          : `Cleared school allocation for ${data.updatedCount ?? traineeIds.length} trainee(s).`
+      );
+      setSelectedTraineeIds([]);
+    } else {
+      setAllocNotice(data.error || 'Failed to update school allocation.');
     }
   };
 
@@ -546,6 +650,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     (a) => a.status === 'Submitted'
   ).length;
   const totalPendingApprovals = pendingLeavesCount + pendingSubmissionsCount;
+  const unallocatedTraineesCount = state.trainees.filter(
+    (t) => !t.assignedSchoolId
+  ).length;
 
   const tabs = [
     { id: 'analytics', label: 'Analytics & Command', icon: BarChart3 },
@@ -561,7 +668,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       count: state.trainees.length,
       icon: Users,
     },
-    { id: 'geofences', label: 'Geofences & Internship', icon: MapPin },
+    {
+      id: 'allocation',
+      label: 'Internship School Allocation',
+      count: practicingSchools.length,
+      icon: Building2,
+    },
+    { id: 'geofences', label: 'Geofences & Windows', icon: MapPin },
     { id: 'calendar', label: '2026 HP Holidays', icon: Calendar },
     { id: 'sms', label: 'SMS Gateway & Outbox', icon: MessageSquare },
     { id: 'reports', label: 'Drive & Export Reports', icon: FileSpreadsheet },
@@ -1316,40 +1429,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                   />
                 </label>
-                <label className="text-xs font-medium text-slate-700 sm:col-span-2">
-                  Assigned Practicing School
-                  <select
-                    value={singleForm.assignedSchoolId}
-                    onChange={(e) =>
-                      setSingleForm({
-                        ...singleForm,
-                        assignedSchoolId: e.target.value,
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-                  >
-                    {practicingSchools.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Trainee to Roster
+                  </button>
+                  {singleMsg && (
+                    <span className="text-xs font-medium text-emerald-700">
+                      {singleMsg}
+                    </span>
+                  )}
+                </div>
                 <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  type="button"
+                  onClick={() => onSectionChange('allocation')}
+                  className="text-xs font-semibold text-[#1B365D] hover:underline cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Add Trainee to Roster
+                  Allocate Internship Schools Separately →
                 </button>
-                {singleMsg && (
-                  <span className="text-xs font-medium text-emerald-700">
-                    {singleMsg}
-                  </span>
-                )}
               </div>
             </form>
 
@@ -1362,7 +1465,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     Bulk Upload & Enrolled Trainee Directory
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Upload CSV/Excel columns: Roll No., Name, Batch/Year, Gender, Mobile No., Email, Assigned Internship School, School Lat, School Lng
+                    Upload CSV/Excel columns: Roll No., Name, Batch/Year, Gender, Mobile No., Email (internship schools can be allocated separately)
                   </p>
                 </div>
                 <button
@@ -1407,7 +1510,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   type="text"
                   value={rosterFilter}
                   onChange={(e) => setRosterFilter(e.target.value)}
-                  placeholder="Search by Roll No., Trainee Name, or Practicing School..."
+                  placeholder="Search by Roll No., Trainee Name, or Allocated School..."
                   className="w-full max-w-md rounded-lg border border-slate-300 px-3 py-2 text-xs"
                 />
                 <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
@@ -1430,7 +1533,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="py-2.5 pr-3">Name</th>
                         <th className="py-2.5 pr-3">Batch / Yr</th>
                         <th className="py-2.5 pr-3">Mobile</th>
-                        <th className="py-2.5 pr-3">Assigned Practicing School</th>
+                        <th className="py-2.5 pr-3">Internship School</th>
                         <th className="py-2.5 pr-3">School GPS</th>
                         <th className="py-2.5 text-right">Remove</th>
                       </tr>
@@ -1453,11 +1556,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-700">
                             +91-{t.mobile}
                           </td>
-                          <td className="py-2.5 pr-3 text-slate-700">
-                            {t.assignedSchoolName}
+                          <td className="py-2.5 pr-3">
+                            {t.assignedSchoolId ? (
+                              <span className="text-slate-700 font-medium">
+                                {t.assignedSchoolName}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onSectionChange('allocation')}
+                                className="text-amber-700 font-semibold hover:underline cursor-pointer"
+                              >
+                                Not Allocated (Assign)
+                              </button>
+                            )}
                           </td>
                           <td className="py-2.5 pr-3 font-mono tabular-nums text-[11px] text-slate-600">
-                            {t.schoolLat.toFixed(4)}, {t.schoolLng.toFixed(4)}
+                            {t.assignedSchoolId && t.schoolLat !== 0
+                              ? `${t.schoolLat.toFixed(4)}, ${t.schoolLng.toFixed(4)}`
+                              : '—'}
                           </td>
                           <td className="py-2.5 text-right">
                             <button
@@ -1479,17 +1596,463 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         )}
 
-        {/* TAB 4: GEOFENCES & INTERNSHIP WINDOWS */}
+        {/* TAB 4: DEDICATED INTERNSHIP SCHOOL REGISTRATION & ALLOCATION */}
+        {activeSection === 'allocation' && (
+          <div className="space-y-6">
+            {/* Panel 1: Register & Manage Internship Schools */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <form
+                onSubmit={handleSaveInternshipSchool}
+                className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+              >
+                <div>
+                  <h2 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <Building2 className="w-4 h-4" />
+                    {schoolForm.id ? 'Edit Internship School' : 'Add Internship School'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Add practicing schools with GPS coordinates before allocating them to trainees
+                  </p>
+                </div>
+
+                <label className="block text-xs font-medium text-slate-700">
+                  School Name
+                  <input
+                    required
+                    type="text"
+                    value={schoolForm.name}
+                    onChange={(e) => setSchoolForm({ ...schoolForm, name: e.target.value })}
+                    placeholder="e.g. GSSS Bhunter / GPS Jarad"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    School Code / UDISE
+                    <input
+                      type="text"
+                      value={schoolForm.code}
+                      onChange={(e) => setSchoolForm({ ...schoolForm, code: e.target.value })}
+                      placeholder="e.g. KLU-SCH-01"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Education Block
+                    <input
+                      type="text"
+                      value={schoolForm.block}
+                      onChange={(e) => setSchoolForm({ ...schoolForm, block: e.target.value })}
+                      placeholder="Bhunter / Kullu-I"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    Latitude
+                    <input
+                      required
+                      type="number"
+                      step="0.00001"
+                      value={schoolForm.lat}
+                      onChange={(e) => setSchoolForm({ ...schoolForm, lat: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Longitude
+                    <input
+                      required
+                      type="number"
+                      step="0.00001"
+                      value={schoolForm.lng}
+                      onChange={(e) => setSchoolForm({ ...schoolForm, lng: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Radius (m)
+                    <input
+                      required
+                      type="number"
+                      min={50}
+                      max={1000}
+                      value={schoolForm.radiusMeters}
+                      onChange={(e) =>
+                        setSchoolForm({ ...schoolForm, radiusMeters: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    {schoolForm.id ? 'Update School' : 'Add Internship School'}
+                  </button>
+                  {schoolForm.id && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSchoolForm({
+                          id: '',
+                          name: '',
+                          code: '',
+                          block: 'Bhunter',
+                          lat: '31.8842',
+                          lng: '77.1453',
+                          radiusMeters: '150',
+                        })
+                      }
+                      className="py-2 px-3 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+
+                {schoolNotice && (
+                  <p className="text-xs text-emerald-700 font-medium">{schoolNotice}</p>
+                )}
+              </form>
+
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Registered Internship Schools ({practicingSchools.length})
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Only schools added by Admin appear here for trainee allocation
+                    </p>
+                  </div>
+                </div>
+
+                {practicingSchools.length === 0 ? (
+                  <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg bg-slate-50/70 px-4">
+                    <p className="text-xs font-semibold text-slate-700">
+                      No Internship Schools Added Yet
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Use the form on the left to add practicing schools with their GPS coordinates, then allocate trainees below.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {practicingSchools.map((s) => {
+                      const assignedCount = state.trainees.filter(
+                        (t) => t.assignedSchoolId === s.id
+                      ).length;
+                      return (
+                        <div
+                          key={s.id}
+                          className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-slate-900">
+                              {s.name}{' '}
+                              <span className="font-mono text-[11px] text-slate-500">
+                                ({s.code})
+                              </span>
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-600 tabular-nums mt-0.5">
+                              {s.lat.toFixed(5)}, {s.lng.toFixed(5)} · Radius: {s.radiusMeters}m · Block: {s.block} · {assignedCount} allocated
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSchoolForm({
+                                  id: s.id,
+                                  name: s.name,
+                                  code: s.code,
+                                  block: s.block,
+                                  lat: String(s.lat),
+                                  lng: String(s.lng),
+                                  radiusMeters: String(s.radiusMeters),
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteInternshipSchool(s.id, s.name)}
+                              title="Remove internship school"
+                              className="px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Panel 2: Allocate Internship School to Trainees */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D]">
+                    Allocate Internship School to Enrolled Trainees
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Internship stations are scheduled for allotment in May 2027. Pre-register schools and assign trainees individually or in bulk for Course 112 (24-Day) & Course 211 (84-Day).
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-slate-600 tabular-nums">
+                  {unallocatedTraineesCount} unallocated · {state.trainees.length - unallocatedTraineesCount} allocated
+                </span>
+              </div>
+
+              {/* Filter & Bulk Allocation Controls */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl items-end">
+                <label className="lg:col-span-2 text-xs font-medium text-slate-700">
+                  Batch Filter
+                  <select
+                    value={String(allocFilterYear)}
+                    onChange={(e) =>
+                      setAllocFilterYear(
+                        e.target.value === 'ALL'
+                          ? 'ALL'
+                          : (Number(e.target.value) as 1 | 2)
+                      )
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    <option value="ALL">All Batches</option>
+                    <option value="1">Part I (1st Yr)</option>
+                    <option value="2">Part II (2nd Yr)</option>
+                  </select>
+                </label>
+
+                <label className="lg:col-span-2 text-xs font-medium text-slate-700">
+                  Status Filter
+                  <select
+                    value={allocFilterStatus}
+                    onChange={(e) =>
+                      setAllocFilterStatus(
+                        e.target.value as 'ALL' | 'UNALLOCATED' | 'ALLOCATED'
+                      )
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    <option value="ALL">All Trainees</option>
+                    <option value="UNALLOCATED">Unallocated Only</option>
+                    <option value="ALLOCATED">Allocated Only</option>
+                  </select>
+                </label>
+
+                <label className="lg:col-span-3 text-xs font-medium text-slate-700">
+                  Search Trainee
+                  <input
+                    type="text"
+                    value={allocSearch}
+                    onChange={(e) => setAllocSearch(e.target.value)}
+                    placeholder="Roll No. or Name..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </label>
+
+                <label className="lg:col-span-3 text-xs font-medium text-slate-700">
+                  Target Internship School
+                  <select
+                    value={bulkSchoolId}
+                    onChange={(e) => setBulkSchoolId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    <option value="">— Clear Allocation (Unassign) —</option>
+                    {practicingSchools.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="lg:col-span-2">
+                  <button
+                    type="button"
+                    disabled={selectedTraineeIds.length === 0}
+                    onClick={() => handleAllocateTrainees(selectedTraineeIds, bulkSchoolId)}
+                    className="w-full py-2 px-3 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+                  >
+                    Allocate Selected ({selectedTraineeIds.length})
+                  </button>
+                </div>
+              </div>
+
+              {allocNotice && (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>{allocNotice}</span>
+                </div>
+              )}
+
+              {state.trainees.length === 0 ? (
+                <div className="py-10 text-center space-y-3">
+                  <p className="text-xs text-slate-500">
+                    No trainees enrolled yet. Enroll trainees first in the Trainee Roster tab, then allocate their internship schools here.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onSectionChange('roster')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Go to Trainee Roster
+                  </button>
+                </div>
+              ) : filteredAllocTrainees.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  No trainees match the current filter.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2.5 pr-3 w-8">
+                          <input
+                            type="checkbox"
+                            checked={
+                              filteredAllocTrainees.length > 0 &&
+                              filteredAllocTrainees.every((t) =>
+                                selectedTraineeIds.includes(t.id)
+                              )
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedTraineeIds(
+                                  filteredAllocTrainees.map((t) => t.id)
+                                );
+                              } else {
+                                setSelectedTraineeIds([]);
+                              }
+                            }}
+                          />
+                        </th>
+                        <th className="py-2.5 pr-3">Roll No.</th>
+                        <th className="py-2.5 pr-3">Trainee Name</th>
+                        <th className="py-2.5 pr-3">Batch</th>
+                        <th className="py-2.5 pr-3">Current Allocation</th>
+                        <th className="py-2.5 pr-3">Allocate Internship School</th>
+                        <th className="py-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {filteredAllocTrainees.map((t) => {
+                        const checked = selectedTraineeIds.includes(t.id);
+                        const draftSchoolId = rowSchoolSelections[t.id] ?? t.assignedSchoolId ?? '';
+                        return (
+                          <tr key={t.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 pr-3">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedTraineeIds((prev) => [...prev, t.id]);
+                                  } else {
+                                    setSelectedTraineeIds((prev) =>
+                                      prev.filter((id) => id !== t.id)
+                                    );
+                                  }
+                                }}
+                              />
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono font-semibold text-[#1B365D]">
+                              {t.rollNo}
+                            </td>
+                            <td className="py-2.5 pr-3 font-medium text-slate-900">
+                              {t.name}
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-600">
+                              Part {t.year} · {t.batch}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              {t.assignedSchoolId ? (
+                                <span className="font-medium text-emerald-700">
+                                  {t.assignedSchoolName}
+                                </span>
+                              ) : (
+                                <span className="font-medium text-amber-700">
+                                  Not Allocated
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <select
+                                value={draftSchoolId}
+                                onChange={(e) =>
+                                  setRowSchoolSelections((prev) => ({
+                                    ...prev,
+                                    [t.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full min-w-[220px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                              >
+                                <option value="">— Not Allocated —</option>
+                                {practicingSchools.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name} ({s.block})
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleAllocateTrainees([t.id], draftSchoolId)}
+                                className="px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-[11px] font-semibold hover:bg-[#122542] cursor-pointer whitespace-nowrap"
+                              >
+                                Save
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: GEOFENCES & INTERNSHIP WINDOWS */}
         {activeSection === 'geofences' && (
           <div className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-              <div>
-                <h3 className="text-base font-bold text-[#1B365D]">
-                  Dynamic Campus / School Geofence Switching
-                </h3>
-                <p className="text-xs text-slate-500">
-                  When an internship window is active, trainees automatically check in at their Assigned Practicing School instead of DIET Kullu (Jarad)
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D]">
+                    Dynamic Campus / School Geofence Switching
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    When an internship window is active, trainees with an allocated school automatically check in at their Internship School instead of DIET Kullu (Jarad)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSectionChange('allocation')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#1B365D] hover:bg-slate-50 shrink-0 cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  Allocate Internship Schools
+                </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {state.internshipWindows.map((win) => (
@@ -1506,7 +2069,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         Current Geofence Target:{' '}
                         <span className="font-semibold text-[#1B365D]">
                           {win.active
-                            ? 'Assigned Practicing Schools'
+                            ? 'Allocated Internship Schools'
                             : 'DIET Kullu (Jarad, Bhunter)'}
                         </span>
                       </p>
@@ -1534,10 +2097,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               >
                 <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
                   <MapPin className="w-4 h-4" />
-                  {geoForm.id ? 'Edit Geofence Location' : 'Add Partner Practicing School'}
+                  {geoForm.id ? 'Edit Geofence Zone' : 'Add Campus / School Geofence'}
                 </h3>
                 <label className="block text-xs font-medium text-slate-700">
-                  Campus / School Name
+                  Location Name
                   <input
                     required
                     type="text"
@@ -1549,7 +2112,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-xs font-medium text-slate-700">
-                    School Code
+                    Location Code
                     <input
                       type="text"
                       value={geoForm.code}
@@ -1636,23 +2199,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           {g.lat.toFixed(5)}, {g.lng.toFixed(5)} · Radius: {g.radiusMeters}m · Block: {g.block}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setGeoForm({
-                            id: g.id,
-                            name: g.name,
-                            code: g.code,
-                            block: g.block,
-                            lat: String(g.lat),
-                            lng: String(g.lng),
-                            radiusMeters: String(g.radiusMeters),
-                          })
-                        }
-                        className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
-                      >
-                        Edit
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGeoForm({
+                              id: g.id,
+                              name: g.name,
+                              code: g.code,
+                              block: g.block,
+                              lat: String(g.lat),
+                              lng: String(g.lng),
+                              radiusMeters: String(g.radiusMeters),
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        {g.type !== 'CAMPUS' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteInternshipSchool(g.id, g.name)}
+                            className="px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

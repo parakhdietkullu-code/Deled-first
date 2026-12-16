@@ -22,7 +22,7 @@ export const ReportExportModule: React.FC<ReportExportModuleProps> = ({
   const [batchFilter, setBatchFilter] = useState<'ALL' | '1' | '2'>('1');
   const [courseFilter, setCourseFilter] = useState<string>('ALL');
   const [startDate, setStartDate] = useState<string>('2026-12-01');
-  const [endDate, setEndDate] = useState<string>('2026-12-15');
+  const [endDate, setEndDate] = useState<string>('2026-12-16');
   const [exportMsg, setExportMsg] = useState<string | null>(null);
 
   const filteredTrainees = useMemo(

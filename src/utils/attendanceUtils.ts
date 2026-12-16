@@ -113,6 +113,13 @@ export function getActiveTargetForTrainee(
     dateStr <= win.endDate;
 
   if (inInternshipDates) {
+    if (!trainee.assignedSchoolId || trainee.assignedSchoolName === 'Not Allocated') {
+      return {
+        mode: 'CAMPUS',
+        target: campus,
+        windowTitle: `${win.title} (Awaiting School Allocation — Campus GPS)`,
+      };
+    }
     const school = geofences.find((g) => g.id === trainee.assignedSchoolId);
     if (school) {
       return {
@@ -129,8 +136,8 @@ export function getActiveTargetForTrainee(
         code: 'PRAC-SCH',
         type: 'PRACTICING_SCHOOL',
         block: 'Kullu',
-        lat: trainee.schoolLat,
-        lng: trainee.schoolLng,
+        lat: trainee.schoolLat || campus.lat,
+        lng: trainee.schoolLng || campus.lng,
         radiusMeters: 150,
       },
       windowTitle: win.title,

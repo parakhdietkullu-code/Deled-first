@@ -179,7 +179,7 @@ export default function App() {
                     D.El.Ed. Trainee Attendance, Internship & Academic Portal
                   </h1>
                   <p className="text-xs text-slate-600">
-                    SCERT Solan Curriculum · Geo-Fenced Check-In (09:50–10:10 AM / 03:50–04:10 PM) · HP Govt. 2026 Holiday Calendar
+                    Date: <span className="font-mono font-semibold text-[#1B365D] tabular-nums">16-12-2026</span> · SCERT Solan Curriculum · Geo-Fenced Check-In (09:50–10:10 AM / 03:50–04:10 PM) · Internship Stations: May 2027
                   </p>
                 </div>
               </div>

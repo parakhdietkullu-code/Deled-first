@@ -24,66 +24,6 @@ export const GEOFENCES_SEED: GeofenceLocation[] = [
     lng: 77.1453,
     radiusMeters: 150,
   },
-  {
-    id: 'sch-gsss-bhunter',
-    name: 'GSSS Bhunter (Govt. Sr. Sec. School)',
-    code: 'KLU-BHN-01',
-    type: 'PRACTICING_SCHOOL',
-    block: 'Bhunter',
-    lat: 31.8819,
-    lng: 77.1496,
-    radiusMeters: 150,
-  },
-  {
-    id: 'sch-gps-jarad',
-    name: 'GPS Jarad (Govt. Primary School)',
-    code: 'KLU-JRD-02',
-    type: 'PRACTICING_SCHOOL',
-    block: 'Bhunter',
-    lat: 31.8861,
-    lng: 77.1438,
-    radiusMeters: 120,
-  },
-  {
-    id: 'sch-gsss-bajaura',
-    name: 'GSSS Bajaura (Govt. Sr. Sec. School)',
-    code: 'KLU-BAJ-03',
-    type: 'PRACTICING_SCHOOL',
-    block: 'Kullu-I',
-    lat: 31.8447,
-    lng: 77.1636,
-    radiusMeters: 150,
-  },
-  {
-    id: 'sch-gsss-sultanpur',
-    name: 'GSSS Sultanpur, Kullu',
-    code: 'KLU-SLT-04',
-    type: 'PRACTICING_SCHOOL',
-    block: 'Kullu-I',
-    lat: 31.9593,
-    lng: 77.1095,
-    radiusMeters: 150,
-  },
-  {
-    id: 'sch-gsss-dhalpur',
-    name: 'GSSS Dhalpur, Kullu',
-    code: 'KLU-DHL-05',
-    type: 'PRACTICING_SCHOOL',
-    block: 'Kullu-I',
-    lat: 31.9557,
-    lng: 77.1086,
-    radiusMeters: 150,
-  },
-  {
-    id: 'sch-gps-shamshi',
-    name: 'GPS Shamshi (Govt. Primary School)',
-    code: 'KLU-SHM-06',
-    type: 'PRACTICING_SCHOOL',
-    block: 'Bhunter',
-    lat: 31.8944,
-    lng: 77.1489,
-    radiusMeters: 150,
-  },
 ];
 
 export const SCERT_COURSES_SEED: ScertCourse[] = [
@@ -170,21 +110,21 @@ export const TRAINEES_SEED: Trainee[] = [];
 export const INTERNSHIP_WINDOWS_SEED: InternshipWindow[] = [
   {
     year: 1,
-    active: false, // Part I regular campus session active by default; Admin can activate 24-day observation window
-    startDate: '2026-11-02',
-    endDate: '2026-11-28',
+    active: false, // Internship station allocation scheduled in May 2027
+    startDate: '2027-05-01',
+    endDate: '2027-05-29',
     targetDays: 24,
     courseCode: '112',
-    title: 'Course 112 – 24-Day School Observation',
+    title: 'Course 112 – 24-Day School Observation (May 2027)',
   },
   {
     year: 2,
-    active: true, // Part II intensive 84-day school internship active on practicing schools
-    startDate: '2026-09-01',
-    endDate: '2026-12-23',
+    active: false, // Internship station allocation scheduled in May 2027
+    startDate: '2027-05-01',
+    endDate: '2027-08-14',
     targetDays: 84,
     courseCode: '211',
-    title: 'Course 211 – 84-Day Intensive School Internship',
+    title: 'Course 211 – 84-Day Intensive School Internship (May 2027)',
   },
 ];
 

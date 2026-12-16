@@ -75,7 +75,7 @@ export const HelpSupportSection: React.FC = () => {
           <BookOpen className="w-5 h-5 text-[#1B365D]" />
           <h3 className="text-sm font-bold text-slate-900">SCERT Solan Curriculum</h3>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Covers all Part I (101–112) and Part II (201–211) theory, practical, observation, and internship evaluations with instant faculty matrix verification.
+            Covers all Part I (101–112) and Part II (201–211) theory, practical, observation, and internship evaluations with School Admin approval and marks verification.
           </p>
         </div>
       </div>

@@ -78,7 +78,7 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
   );
 
   // Simulator controls
-  const [simDate, setSimDate] = useState<string>('2026-12-15');
+  const [simDate, setSimDate] = useState<string>('2026-12-16');
   const [simTime, setSimTime] = useState<string>('10:02');
   const [mockGps, setMockGps] = useState<boolean>(false);
   const [gpsStatusText, setGpsStatusText] = useState<string>('Preset: Inside Geofence (32m)');
@@ -537,8 +537,11 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
               </span>
             </h2>
             <p className="text-xs text-slate-600">
-              Practicing School:{' '}
-              <span className="font-medium text-slate-900">{trainee.assignedSchoolName}</span> · Mobile:{' '}
+              Internship School:{' '}
+              <span className="font-medium text-slate-900">
+                {trainee.assignedSchoolId ? trainee.assignedSchoolName : 'Not Allocated Yet'}
+              </span>{' '}
+              · Mobile:{' '}
               <span className="font-mono tabular-nums">+91-{trainee.mobile}</span>
             </p>
           </div>
@@ -1138,7 +1141,8 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
                       : 'Course 211: Intensive School Internship (84 Days)'}
                   </h3>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Assigned Practicing School: {trainee.assignedSchoolName}
+                    Assigned Internship School:{' '}
+                    {trainee.assignedSchoolId ? trainee.assignedSchoolName : 'Not Allocated Yet (Assign via Admin Portal)'}
                   </p>
                 </div>
                 <span className="text-xs font-semibold text-[#1B365D] font-mono tabular-nums">
@@ -1171,8 +1175,13 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
                   School Geofence Coordinates
                 </p>
                 <p className="font-mono text-slate-600 tabular-nums">
-                  Lat: {trainee.schoolLat.toFixed(5)} · Lng: {trainee.schoolLng.toFixed(5)} · Status:{' '}
-                  {internshipWindow?.active ? 'Active (School GPS Enforced)' : 'Scheduled (Campus GPS Active)'}
+                  {trainee.assignedSchoolId && trainee.schoolLat !== 0
+                    ? `Lat: ${trainee.schoolLat.toFixed(5)} · Lng: ${trainee.schoolLng.toFixed(5)} · Status: ${
+                        internshipWindow?.active
+                          ? 'Active (School GPS Enforced)'
+                          : 'Scheduled for May 2027 (Campus GPS Active)'
+                      }`
+                    : 'Internship station will be allocated in May 2027 — DIET Kullu Campus GPS remains active.'}
                 </p>
               </div>
 
