@@ -1283,7 +1283,7 @@ export async function apiDecideLeave(
   id: string,
   status: 'Approved' | 'Rejected',
   reviewedBy: string,
-  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'STAFF'
+  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'ADMIN'
 ): Promise<{ ok: boolean; error?: string; state: PortalState }> {
   const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/leaves/${id}`,
@@ -1292,13 +1292,20 @@ export async function apiDecideLeave(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status, reviewedBy }),
     },
-    actorRole
+    actorRole === 'ADMIN' ? 'ADMIN' : 'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
   }
   const state = loadLocalState();
+  if (!adminToken) {
+    return {
+      ok: false,
+      error: 'Admin password unlock required to approve or reject leaves.',
+      state,
+    };
+  }
   const leave = state.leaves.find((l) => l.id === id);
   if (leave) {
     leave.status = status;
@@ -1379,6 +1386,16 @@ export async function apiSaveAssignments(
     return srv.data;
   }
   const state = loadLocalState();
+  const requiresStaffApproval = updates.some(
+    (u) => u.status !== 'Submitted' || (u.internalMarks !== null && u.internalMarks !== undefined)
+  );
+  if (requiresStaffApproval && !adminToken && !facultyToken) {
+    return {
+      ok: false,
+      error: 'Admin or registered Faculty sign-in required to approve or grade assignments.',
+      state,
+    };
+  }
   updates.forEach((u) => {
     const course = state.courses.find((c) => c.code === u.courseCode);
     const maxMarks = course?.intMax ?? 100;
@@ -1449,7 +1466,7 @@ export async function apiSubmitInternshipLog(
 
 export async function apiToggleVerifyInternshipLog(
   id: string,
-  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'STAFF'
+  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'ADMIN'
 ): Promise<{
   ok: boolean;
   error?: string;
@@ -1458,13 +1475,20 @@ export async function apiToggleVerifyInternshipLog(
   const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/internship/log/${id}/verify`,
     { method: 'PATCH' },
-    actorRole
+    actorRole === 'ADMIN' ? 'ADMIN' : 'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
   }
   const state = loadLocalState();
+  if (!adminToken) {
+    return {
+      ok: false,
+      error: 'Admin password unlock required to verify internship diaries.',
+      state,
+    };
+  }
   const log = state.internshipLogs.find((l) => l.id === id);
   if (log) log.verifiedByFaculty = !log.verifiedByFaculty;
   saveLocalState(state);

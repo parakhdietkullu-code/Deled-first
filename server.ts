@@ -1142,7 +1142,7 @@ async function startServer() {
     res.json({ ok: true, leave, state });
   });
 
-  app.patch('/api/leaves/:id', requireStaff, (req, res) => {
+  app.patch('/api/leaves/:id', requireAdmin, (req, res) => {
     const { id } = req.params;
     const { status } = req.body as {
       status?: 'Approved' | 'Rejected';
@@ -1159,11 +1159,7 @@ async function startServer() {
       return;
     }
 
-    const sess = getSession(req)!;
-    const reviewerLabel =
-      sess.role === 'ADMIN'
-        ? 'Principal / Nodal Officer (Admin)'
-        : `${sess.name} (${sess.designation || 'Faculty'})`;
+    const reviewerLabel = 'Principal / Nodal Officer (Admin)';
 
     leave.status = status;
     leave.reviewedBy = reviewerLabel;
@@ -1327,7 +1323,7 @@ async function startServer() {
     res.json({ ok: true, log, state });
   });
 
-  app.patch('/api/internship/log/:id/verify', requireStaff, (req, res) => {
+  app.patch('/api/internship/log/:id/verify', requireAdmin, (req, res) => {
     const log = state.internshipLogs.find((l) => l.id === req.params.id);
     if (!log) {
       res.status(404).json({ ok: false, error: 'Log not found.' });

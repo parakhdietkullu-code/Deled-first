@@ -12,6 +12,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileCheck2,
   FileSpreadsheet,
   KeyRound,
   Lock,
@@ -55,6 +56,7 @@ import {
   apiToggleFacultyActive,
   apiToggleHoliday,
   apiToggleInternshipWindow,
+  apiToggleVerifyInternshipLog,
   apiUpdateSmsConfig,
 } from '../utils/portalApi.ts';
 
@@ -845,16 +847,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const pendingSubmissionsCount = state.assignments.filter(
     (a) => a.status === 'Submitted'
   ).length;
-  const totalPendingApprovals = pendingLeavesCount + pendingSubmissionsCount;
+  const unverifiedLogsCount = state.internshipLogs.filter(
+    (l) => !l.verifiedByFaculty
+  ).length;
+  const totalPendingApprovals =
+    pendingLeavesCount + pendingSubmissionsCount + unverifiedLogsCount;
   const unallocatedTraineesCount = state.trainees.filter(
     (t) => !t.assignedSchoolId
   ).length;
+
+  const handleAdminVerifyDiaryLog = async (id: string) => {
+    setApprovalNotice(null);
+    const data = await apiToggleVerifyInternshipLog(id, 'ADMIN');
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setApprovalNotice('Internship diary verification status updated by Admin.');
+    }
+  };
 
   const tabs = [
     { id: 'analytics', label: 'Analytics & Command', icon: BarChart3 },
     {
       id: 'approvals',
-      label: 'Leave & Assignment Approvals',
+      label: 'Leave, Diary & Assignment Approvals',
       count: totalPendingApprovals,
       icon: ShieldCheck,
     },
@@ -1030,7 +1045,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <span className="font-semibold text-[#1B365D]">
                     Action Required:
                   </span>{' '}
-                  {pendingLeavesCount} pending leave requests and {pendingSubmissionsCount} submitted assignments awaiting Admin approval.
+                  {pendingLeavesCount} pending leave requests, {pendingSubmissionsCount} submitted assignments, and {unverifiedLogsCount} unverified internship diaries awaiting Admin review.
                 </p>
                 <button
                   type="button"
@@ -1532,6 +1547,84 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+            </div>
+
+            {/* Admin-Only Internship & Observation Diary Verification */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <FileCheck2 className="w-4 h-4" />
+                    Internship & Observation Diary Approval Authority (Admin Only)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Verify Course 112 (24-Day Observation) and Course 211 (84-Day Internship) daily entries submitted by trainees
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-slate-600 tabular-nums">
+                  {unverifiedLogsCount} pending · {state.internshipLogs.length - unverifiedLogsCount} verified
+                </span>
+              </div>
+
+              {state.internshipLogs.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center border-t border-slate-100">
+                  No internship or observation diary entries submitted yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 border-t border-slate-100">
+                  {state.internshipLogs.map((log) => {
+                    const tr = state.trainees.find((t) => t.id === log.traineeId);
+                    return (
+                      <div
+                        key={log.id}
+                        className="py-3.5 flex flex-col md:flex-row md:items-center md:justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="text-xs flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-[#1B365D]">
+                              {tr?.rollNo || '—'}
+                            </span>
+                            <span className="font-semibold text-slate-900">
+                              {tr?.name || 'Enrolled Trainee'}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              {log.date}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">{log.schoolName}</span>
+                          </div>
+                          <p className="text-xs text-slate-700">{log.notes}</p>
+                          {log.componentsCompleted.length > 0 && (
+                            <p className="text-[11px] text-[#1B365D] font-medium">
+                              Part I Components: {log.componentsCompleted.join(' · ')}
+                            </p>
+                          )}
+                          {log.lessonPlansCount > 0 && (
+                            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              Lesson Plans Taught: {log.lessonPlansCount}
+                            </p>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAdminVerifyDiaryLog(log.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer border ${
+                            log.verifiedByFaculty
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : 'bg-[#1B365D] border-[#1B365D] text-white'
+                          }`}
+                        >
+                          {log.verifiedByFaculty
+                            ? 'Verified (Click to Undo)'
+                            : 'Approve & Verify'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2814,7 +2907,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     Register Teacher / Faculty
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Create a teacher account and issue a Login ID & Password for the Faculty Portal
+                    Create a teacher account and issue a Login ID & Password. Registered teachers can approve assignments, view attendance, and view Admin-approved leaves only (all other approvals remain with Admin).
                   </p>
                 </div>
 
@@ -2961,7 +3054,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     Registered Teachers & Faculty Directory ({state.faculty.length})
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Only active faculty registered here can sign in to the Faculty / Lecturer Portal
+                    Registered teachers sign in with Admin-issued credentials · Scope: Approve Assignments · View Attendance · View Approved Leaves Only
                   </p>
                 </div>
 

@@ -583,7 +583,7 @@ export default function App() {
                   Faculty / Teacher Sign-In Required
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  Enter the Login ID and Password issued by Admin to access live attendance monitoring, leave approvals, SCERT assignment grading, and internship diary verification.
+                  Enter the Login ID and Password issued by Admin to approve assignments, view attendance, and view Admin-approved leaves. All other approvals (leave decisions, diary verification, roster & school allocation) remain with Admin.
                 </p>
               </div>
             </div>
