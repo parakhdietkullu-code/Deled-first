@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -7,6 +8,7 @@ import type {
   AssignmentRecord,
   AssignmentStatus,
   AttendanceRecord,
+  FacultyMember,
   GeofenceLocation,
   HolidayItem,
   InternshipLog,
@@ -27,6 +29,80 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_PATH = path.join(DATA_DIR, 'diet_kullu_db.json');
+const AUTH_PATH = path.join(DATA_DIR, 'diet_kullu_auth.json');
+
+interface AuthStore {
+  adminPasswordHash?: string;
+  facultyCredentials: Record<string, string>;
+}
+
+interface SessionInfo {
+  role: 'ADMIN' | 'FACULTY';
+  name: string;
+  facultyId?: string;
+  loginId?: string;
+  designation?: string;
+  expiresAt: number;
+}
+
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+function verifyEnvPasscode(input: string, envPasscode: string): boolean {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(envPasscode).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function loadAuthStore(): AuthStore {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(AUTH_PATH)) {
+      const raw = fs.readFileSync(AUTH_PATH, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<AuthStore>;
+      return {
+        adminPasswordHash:
+          typeof parsed.adminPasswordHash === 'string'
+            ? parsed.adminPasswordHash
+            : undefined,
+        facultyCredentials:
+          parsed.facultyCredentials && typeof parsed.facultyCredentials === 'object'
+            ? parsed.facultyCredentials
+            : {},
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read auth store, initializing clean store:', err);
+  }
+  const initial: AuthStore = { facultyCredentials: {} };
+  saveAuthStore(initial);
+  return initial;
+}
+
+function saveAuthStore(store: AuthStore): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  fs.writeFileSync(AUTH_PATH, JSON.stringify(store, null, 2), 'utf-8');
+}
 
 function loadState(): PortalState {
   try {
@@ -37,6 +113,9 @@ function loadState(): PortalState {
       const raw = fs.readFileSync(DB_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as PortalState;
       if (parsed && Array.isArray(parsed.trainees) && Array.isArray(parsed.courses)) {
+        if (!Array.isArray(parsed.faculty)) {
+          parsed.faculty = [];
+        }
         return parsed;
       }
     }
@@ -84,18 +163,353 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   let state = loadState();
+  const authStore = loadAuthStore();
+  const sessions = new Map<string, SessionInfo>();
 
+  const getEnvAdminPasscode = (): string => (process.env.ADMIN_PASSWORD || '').trim();
+  const isAdminConfigured = (): boolean =>
+    Boolean(getEnvAdminPasscode() || authStore.adminPasswordHash);
+
+  function extractBearerToken(req: express.Request): string | null {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    return authHeader.slice(7).trim() || null;
+  }
+
+  function getSession(req: express.Request): SessionInfo | null {
+    const token = extractBearerToken(req);
+    if (!token) return null;
+    const sess = sessions.get(token);
+    if (!sess) return null;
+    if (Date.now() > sess.expiresAt) {
+      sessions.delete(token);
+      return null;
+    }
+    return sess;
+  }
+
+  function createSession(info: Omit<SessionInfo, 'expiresAt'>): string {
+    const token = crypto.randomBytes(32).toString('hex');
+    sessions.set(token, { ...info, expiresAt: Date.now() + SESSION_TTL_MS });
+    return token;
+  }
+
+  function revokeFacultySessions(facultyId: string): void {
+    for (const [token, sess] of sessions.entries()) {
+      if (sess.role === 'FACULTY' && sess.facultyId === facultyId) {
+        sessions.delete(token);
+      }
+    }
+  }
+
+  const requireAdmin: express.RequestHandler = (req, res, next) => {
+    const sess = getSession(req);
+    if (!sess || sess.role !== 'ADMIN') {
+      res.status(401).json({
+        ok: false,
+        error: 'Admin password unlock required to perform this action.',
+      });
+      return;
+    }
+    next();
+  };
+
+  const requireStaff: express.RequestHandler = (req, res, next) => {
+    const sess = getSession(req);
+    if (!sess || (sess.role !== 'ADMIN' && sess.role !== 'FACULTY')) {
+      res.status(401).json({
+        ok: false,
+        error: 'Admin or registered Faculty sign-in required.',
+      });
+      return;
+    }
+    next();
+  };
+
+  // --- AUTHENTICATION & ACCESS CONTROL ROUTES ---
+  app.get('/api/auth/status', (_req, res) => {
+    res.json({
+      adminConfigured: isAdminConfigured(),
+      adminEnvLocked: Boolean(getEnvAdminPasscode()),
+      facultyCount: state.faculty.length,
+    });
+  });
+
+  app.post('/api/auth/admin/setup', (req, res) => {
+    if (isAdminConfigured()) {
+      res.status(403).json({
+        ok: false,
+        error: 'Admin password is already configured. Please unlock using your password.',
+      });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    if (typeof password !== 'string' || password.trim().length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'Admin password must be at least 6 characters.',
+      });
+      return;
+    }
+    authStore.adminPasswordHash = hashPassword(password.trim());
+    saveAuthStore(authStore);
+    const token = createSession({
+      role: 'ADMIN',
+      name: 'Principal / Nodal Officer (Admin)',
+    });
+    res.json({
+      ok: true,
+      token,
+      adminConfigured: true,
+      adminEnvLocked: false,
+    });
+  });
+
+  app.post('/api/auth/admin/login', (req, res) => {
+    const { password } = req.body as { password?: string };
+    if (typeof password !== 'string' || !password.trim()) {
+      res.status(400).json({ ok: false, error: 'Enter your Admin password.' });
+      return;
+    }
+    const envPass = getEnvAdminPasscode();
+    let valid = false;
+    if (envPass) {
+      valid = verifyEnvPasscode(password.trim(), envPass);
+    } else if (authStore.adminPasswordHash) {
+      valid = verifyPassword(password.trim(), authStore.adminPasswordHash);
+    } else {
+      res.status(400).json({
+        ok: false,
+        error: 'Admin password is not configured yet. Complete first-run setup first.',
+      });
+      return;
+    }
+
+    if (!valid) {
+      res.status(401).json({ ok: false, error: 'Incorrect Admin password.' });
+      return;
+    }
+
+    const token = createSession({
+      role: 'ADMIN',
+      name: 'Principal / Nodal Officer (Admin)',
+    });
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/auth/admin/change-password', requireAdmin, (req, res) => {
+    if (getEnvAdminPasscode()) {
+      res.status(400).json({
+        ok: false,
+        error: 'Admin password is managed by server environment configuration (ADMIN_PASSWORD).',
+      });
+      return;
+    }
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    if (
+      typeof currentPassword !== 'string' ||
+      typeof newPassword !== 'string' ||
+      newPassword.trim().length < 6
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'Provide current password and a new password of at least 6 characters.',
+      });
+      return;
+    }
+    if (
+      !authStore.adminPasswordHash ||
+      !verifyPassword(currentPassword.trim(), authStore.adminPasswordHash)
+    ) {
+      res.status(401).json({ ok: false, error: 'Current Admin password is incorrect.' });
+      return;
+    }
+    authStore.adminPasswordHash = hashPassword(newPassword.trim());
+    saveAuthStore(authStore);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/faculty/login', (req, res) => {
+    const { loginId, password } = req.body as {
+      loginId?: string;
+      password?: string;
+    };
+    if (
+      typeof loginId !== 'string' ||
+      !loginId.trim() ||
+      typeof password !== 'string' ||
+      !password
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'Enter both Faculty Login ID and Password issued by Admin.',
+      });
+      return;
+    }
+
+    const normalizedId = loginId.trim().toLowerCase();
+    const member = state.faculty.find(
+      (f) => f.loginId.toLowerCase() === normalizedId
+    );
+    const storedHash = member ? authStore.facultyCredentials[member.id] : undefined;
+
+    if (!member || !storedHash || !verifyPassword(password, storedHash)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Invalid Faculty Login ID or Password.',
+      });
+      return;
+    }
+
+    if (!member.active) {
+      res.status(403).json({
+        ok: false,
+        error: 'This Faculty account is currently suspended. Contact Admin.',
+      });
+      return;
+    }
+
+    const token = createSession({
+      role: 'FACULTY',
+      name: member.name,
+      facultyId: member.id,
+      loginId: member.loginId,
+      designation: member.designation,
+    });
+    res.json({
+      ok: true,
+      token,
+      faculty: {
+        id: member.id,
+        loginId: member.loginId,
+        name: member.name,
+        designation: member.designation,
+      },
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) sessions.delete(token);
+    res.json({ ok: true });
+  });
+
+  // --- ADMIN FACULTY REGISTRATION & CREDENTIAL MANAGEMENT ---
+  app.post('/api/faculty', requireAdmin, (req, res) => {
+    const { loginId, name, designation, subject, mobile, password } = req.body as {
+      loginId?: string;
+      name?: string;
+      designation?: string;
+      subject?: string;
+      mobile?: string;
+      password?: string;
+    };
+
+    const cleanLoginId = String(loginId || '').trim();
+    const cleanName = String(name || '').trim();
+    const cleanDesig = String(designation || '').trim() || 'Lecturer';
+    const cleanPass = String(password || '').trim();
+
+    if (cleanLoginId.length < 3 || !cleanName || cleanPass.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Teacher Name, Login ID (min 3 characters), and Password (min 6 characters) are required.',
+      });
+      return;
+    }
+
+    if (state.faculty.some((f) => f.loginId.toLowerCase() === cleanLoginId.toLowerCase())) {
+      res.status(409).json({
+        ok: false,
+        error: `Login ID "${cleanLoginId}" is already assigned to another faculty member.`,
+      });
+      return;
+    }
+
+    const member: FacultyMember = {
+      id: `fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      loginId: cleanLoginId,
+      name: cleanName,
+      designation: cleanDesig,
+      subject: String(subject || '').trim() || undefined,
+      mobile: String(mobile || '').trim() || '9816000000',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    state.faculty.unshift(member);
+    authStore.facultyCredentials[member.id] = hashPassword(cleanPass);
+    saveState(state);
+    saveAuthStore(authStore);
+    res.json({ ok: true, member, state });
+  });
+
+  app.patch('/api/faculty/:id/toggle', requireAdmin, (req, res) => {
+    const member = state.faculty.find((f) => f.id === req.params.id);
+    if (!member) {
+      res.status(404).json({ ok: false, error: 'Faculty member not found.' });
+      return;
+    }
+    member.active = !member.active;
+    if (!member.active) {
+      revokeFacultySessions(member.id);
+    }
+    saveState(state);
+    res.json({ ok: true, member, state });
+  });
+
+  app.post('/api/faculty/:id/reset-password', requireAdmin, (req, res) => {
+    const member = state.faculty.find((f) => f.id === req.params.id);
+    if (!member) {
+      res.status(404).json({ ok: false, error: 'Faculty member not found.' });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    const cleanPass = String(password || '').trim();
+    if (cleanPass.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'New faculty password must be at least 6 characters.',
+      });
+      return;
+    }
+    authStore.facultyCredentials[member.id] = hashPassword(cleanPass);
+    saveAuthStore(authStore);
+    revokeFacultySessions(member.id);
+    res.json({ ok: true, state });
+  });
+
+  app.delete('/api/faculty/:id', requireAdmin, (req, res) => {
+    const exists = state.faculty.some((f) => f.id === req.params.id);
+    if (!exists) {
+      res.status(404).json({ ok: false, error: 'Faculty member not found.' });
+      return;
+    }
+    state.faculty = state.faculty.filter((f) => f.id !== req.params.id);
+    delete authStore.facultyCredentials[req.params.id];
+    revokeFacultySessions(req.params.id);
+    saveState(state);
+    saveAuthStore(authStore);
+    res.json({ ok: true, state });
+  });
+
+  // --- PORTAL DATA & ACADEMIC / ATTENDANCE ROUTES ---
   app.get('/api/state', (_req, res) => {
     res.json(state);
   });
 
-  app.post('/api/reset', (_req, res) => {
-    state = createInitialPortalState();
+  app.post('/api/reset', requireAdmin, (_req, res) => {
+    const preservedFaculty = state.faculty;
+    state = { ...createInitialPortalState(), faculty: preservedFaculty };
     saveState(state);
     res.json({ ok: true, state });
   });
 
-  app.post('/api/restore', (req, res) => {
+  app.post('/api/restore', requireAdmin, (req, res) => {
     const incoming = req.body?.state as PortalState | undefined;
     if (
       !incoming ||
@@ -106,7 +520,10 @@ async function startServer() {
       res.status(400).json({ ok: false, error: 'Invalid DIET Kullu portal backup format.' });
       return;
     }
-    state = incoming;
+    state = {
+      ...incoming,
+      faculty: Array.isArray(incoming.faculty) ? incoming.faculty : state.faculty,
+    };
     saveState(state);
     res.json({ ok: true, state });
   });
@@ -374,7 +791,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/attendance/absentee-sweep', (req, res) => {
+  app.post('/api/attendance/absentee-sweep', requireAdmin, (req, res) => {
     const { date } = req.body as { date?: string };
     if (!date) {
       res.status(400).json({ ok: false, error: 'Date is required for absentee sweep.' });
@@ -446,7 +863,7 @@ async function startServer() {
     res.json({ ok: true, triggeredCount, state });
   });
 
-  app.post('/api/trainees/bulk', (req, res) => {
+  app.post('/api/trainees/bulk', requireAdmin, (req, res) => {
     const { trainees } = req.body as { trainees?: Array<Partial<Trainee>> };
     if (!Array.isArray(trainees) || trainees.length === 0) {
       res.status(400).json({ ok: false, error: 'Provide at least one trainee record.' });
@@ -559,7 +976,7 @@ async function startServer() {
     res.json({ ok: true, added, updated, state });
   });
 
-  app.post('/api/trainees/allocate-school', (req, res) => {
+  app.post('/api/trainees/allocate-school', requireAdmin, (req, res) => {
     const { traineeIds, schoolId } = req.body as {
       traineeIds?: string[];
       schoolId?: string;
@@ -602,7 +1019,7 @@ async function startServer() {
     res.json({ ok: true, updatedCount, state });
   });
 
-  app.delete('/api/trainees/:id', (req, res) => {
+  app.delete('/api/trainees/:id', requireAdmin, (req, res) => {
     const { id } = req.params;
     const exists = state.trainees.some((t) => t.id === id);
     if (!exists) {
@@ -619,7 +1036,7 @@ async function startServer() {
     res.json({ ok: true, state });
   });
 
-  app.post('/api/geofences', (req, res) => {
+  app.post('/api/geofences', requireAdmin, (req, res) => {
     const loc = req.body as Partial<GeofenceLocation>;
     if (
       !loc.name ||
@@ -656,7 +1073,7 @@ async function startServer() {
     res.json({ ok: true, state });
   });
 
-  app.delete('/api/geofences/:id', (req, res) => {
+  app.delete('/api/geofences/:id', requireAdmin, (req, res) => {
     const { id } = req.params;
     const target = state.geofences.find((g) => g.id === id);
     if (!target) {
@@ -725,11 +1142,10 @@ async function startServer() {
     res.json({ ok: true, leave, state });
   });
 
-  app.patch('/api/leaves/:id', (req, res) => {
+  app.patch('/api/leaves/:id', requireStaff, (req, res) => {
     const { id } = req.params;
-    const { status, reviewedBy } = req.body as {
+    const { status } = req.body as {
       status?: 'Approved' | 'Rejected';
-      reviewedBy?: string;
     };
 
     if (status !== 'Approved' && status !== 'Rejected') {
@@ -743,8 +1159,14 @@ async function startServer() {
       return;
     }
 
+    const sess = getSession(req)!;
+    const reviewerLabel =
+      sess.role === 'ADMIN'
+        ? 'Principal / Nodal Officer (Admin)'
+        : `${sess.name} (${sess.designation || 'Faculty'})`;
+
     leave.status = status;
-    leave.reviewedBy = reviewedBy || 'Faculty / Nodal Officer';
+    leave.reviewedBy = reviewerLabel;
     leave.reviewedAt = new Date().toISOString();
 
     const trainee = state.trainees.find((t) => t.id === leave.traineeId);
@@ -816,6 +1238,26 @@ async function startServer() {
       return;
     }
 
+    const sess = getSession(req);
+    const isStaff = sess && (sess.role === 'ADMIN' || sess.role === 'FACULTY');
+    const requiresStaffApproval = updates.some(
+      (u) => u.status !== 'Submitted' || (u.internalMarks !== null && u.internalMarks !== undefined)
+    );
+
+    if (requiresStaffApproval && !isStaff) {
+      res.status(401).json({
+        ok: false,
+        error: 'Admin or registered Faculty sign-in required to approve or grade assignments.',
+      });
+      return;
+    }
+
+    const evaluatorName = isStaff
+      ? sess.role === 'ADMIN'
+        ? 'Principal / Nodal Officer (Admin)'
+        : `${sess.name} (${sess.designation || 'Faculty'})`
+      : null;
+
     updates.forEach((u) => {
       const course = state.courses.find((c) => c.code === u.courseCode);
       const maxMarks = course?.intMax ?? 100;
@@ -827,13 +1269,15 @@ async function startServer() {
       const existing = state.assignments.find(
         (a) => a.traineeId === u.traineeId && a.courseCode === u.courseCode
       );
+      const trainee = state.trainees.find((t) => t.id === u.traineeId);
+      const actor = evaluatorName || trainee?.name || u.updatedBy || 'Trainee Submission';
 
       if (existing) {
         existing.status = u.status;
         existing.internalMarks = clampedMarks;
         if (u.remarks !== undefined) existing.remarks = u.remarks;
         existing.updatedAt = new Date().toISOString();
-        existing.updatedBy = u.updatedBy || 'Faculty Evaluator';
+        existing.updatedBy = actor;
       } else {
         const rec: AssignmentRecord = {
           id: `asg-${u.traineeId}-${u.courseCode}`,
@@ -843,7 +1287,7 @@ async function startServer() {
           internalMarks: clampedMarks,
           remarks: u.remarks || '',
           updatedAt: new Date().toISOString(),
-          updatedBy: u.updatedBy || 'Faculty Evaluator',
+          updatedBy: actor,
         };
         state.assignments.push(rec);
       }
@@ -876,14 +1320,14 @@ async function startServer() {
       componentsCompleted: Array.isArray(body.componentsCompleted)
         ? body.componentsCompleted
         : [],
-      verifiedByFaculty: Boolean(body.verifiedByFaculty),
+      verifiedByFaculty: false,
     };
     state.internshipLogs.unshift(log);
     saveState(state);
     res.json({ ok: true, log, state });
   });
 
-  app.patch('/api/internship/log/:id/verify', (req, res) => {
+  app.patch('/api/internship/log/:id/verify', requireStaff, (req, res) => {
     const log = state.internshipLogs.find((l) => l.id === req.params.id);
     if (!log) {
       res.status(404).json({ ok: false, error: 'Log not found.' });
@@ -894,7 +1338,7 @@ async function startServer() {
     res.json({ ok: true, log, state });
   });
 
-  app.patch('/api/internship/window', (req, res) => {
+  app.patch('/api/internship/window', requireAdmin, (req, res) => {
     const { year, active, startDate, endDate } = req.body as {
       year: 1 | 2;
       active?: boolean;
@@ -913,7 +1357,7 @@ async function startServer() {
     res.json({ ok: true, state });
   });
 
-  app.post('/api/holidays', (req, res) => {
+  app.post('/api/holidays', requireAdmin, (req, res) => {
     const { date, name, category, note } = req.body as Partial<HolidayItem>;
     if (!date || !name || !category) {
       res.status(400).json({ ok: false, error: 'Holiday date, name, and category required.' });
@@ -946,7 +1390,7 @@ async function startServer() {
     res.json({ ok: true, item, state });
   });
 
-  app.patch('/api/holidays/:id/toggle', (req, res) => {
+  app.patch('/api/holidays/:id/toggle', requireAdmin, (req, res) => {
     const hol = state.holidays.find((h) => h.id === req.params.id);
     if (!hol) {
       res.status(404).json({ ok: false, error: 'Holiday not found.' });
@@ -957,19 +1401,19 @@ async function startServer() {
     res.json({ ok: true, state });
   });
 
-  app.delete('/api/holidays/:id', (req, res) => {
+  app.delete('/api/holidays/:id', requireAdmin, (req, res) => {
     state.holidays = state.holidays.filter((h) => h.id !== req.params.id);
     saveState(state);
     res.json({ ok: true, state });
   });
 
-  app.post('/api/sms/config', (req, res) => {
+  app.post('/api/sms/config', requireAdmin, (req, res) => {
     state.smsConfig = { ...state.smsConfig, ...req.body };
     saveState(state);
     res.json({ ok: true, state });
   });
 
-  app.post('/api/sms/test', (req, res) => {
+  app.post('/api/sms/test', requireAdmin, (req, res) => {
     const { mobile, recipientName, message } = req.body as {
       mobile?: string;
       recipientName?: string;

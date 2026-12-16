@@ -8,11 +8,17 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
+  KeyRound,
+  Lock,
   MapPin,
   MessageSquare,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -32,16 +38,21 @@ import { ReportExportModule } from './ReportExportModule.tsx';
 import {
   apiAbsenteeSweep,
   apiAddHoliday,
+  apiAdminChangePassword,
   apiAllocateInternshipSchool,
   apiBulkTrainees,
+  apiCreateFaculty,
   apiDecideLeave,
+  apiDeleteFaculty,
   apiDeleteGeofence,
   apiDeleteHoliday,
   apiDeleteTrainee,
+  apiResetFacultyPassword,
   apiResetState,
   apiSaveAssignments,
   apiSaveGeofence,
   apiSendTestSms,
+  apiToggleFacultyActive,
   apiToggleHoliday,
   apiToggleInternshipWindow,
   apiUpdateSmsConfig,
@@ -52,6 +63,16 @@ interface AdminPortalProps {
   activeSection: string;
   onSectionChange: (section: string) => void;
   onRefreshState: (next: PortalState) => void;
+  adminEnvLocked: boolean;
+  onLockAdmin: () => void;
+  onAuthChanged?: () => void;
+}
+
+function generateSecureCredentialPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789@#';
+  const buf = new Uint32Array(10);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join('');
 }
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({
@@ -59,6 +80,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   activeSection,
   onSectionChange,
   onRefreshState,
+  adminEnvLocked,
+  onLockAdmin,
+  onAuthChanged,
 }) => {
   // Absentee Sweep state
   const [sweepDate, setSweepDate] = useState('2026-12-16');
@@ -260,7 +284,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const data = await apiDecideLeave(
       id,
       status,
-      'Principal / Nodal Officer (Admin)'
+      'Principal / Nodal Officer (Admin)',
+      'ADMIN'
     );
     if (data.ok && data.state) {
       onRefreshState(data.state);
@@ -322,7 +347,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             : 'Returned for revision by Admin'),
         updatedBy: 'Principal / Nodal Officer (Admin)',
       },
-    ]);
+    ], 'ADMIN');
     if (data.ok && data.state) {
       onRefreshState(data.state);
       setApprovalNotice(
@@ -417,7 +442,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       };
     });
 
-    const data = await apiSaveAssignments(updates);
+    const data = await apiSaveAssignments(updates, 'ADMIN');
     setSavingMatrix(false);
     if (data.ok && data.state) {
       onRefreshState(data.state);
@@ -645,6 +670,177 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  // Teachers / Faculty Registration & Admin Security Controls
+  const [facForm, setFacForm] = useState({
+    name: '',
+    designation: 'Lecturer',
+    subject: '',
+    mobile: '',
+    loginId: '',
+    password: '',
+  });
+  const [showFacPassword, setShowFacPassword] = useState(false);
+  const [facError, setFacError] = useState<string | null>(null);
+  const [facNotice, setFacNotice] = useState<string | null>(null);
+  const [issuedCreds, setIssuedCreds] = useState<{
+    name: string;
+    designation: string;
+    loginId: string;
+    password: string;
+  } | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+  const [resetFacId, setResetFacId] = useState<string | null>(null);
+  const [resetFacPass, setResetFacPass] = useState('');
+
+  const [adminPassForm, setAdminPassForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [adminPassNotice, setAdminPassNotice] = useState<string | null>(null);
+  const [adminPassError, setAdminPassError] = useState<string | null>(null);
+
+  const suggestLoginIdFromName = (fullName: string): string => {
+    const cleaned = fullName
+      .toLowerCase()
+      .replace(/^(sh\.?|smt\.?|dr\.?|prof\.?|mr\.?|ms\.?)\s+/i, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (cleaned.length === 0) return '';
+    return cleaned.slice(0, 2).join('.');
+  };
+
+  const handleRegisterFaculty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFacError(null);
+    setFacNotice(null);
+    setCopiedCreds(false);
+
+    const data = await apiCreateFaculty({
+      name: facForm.name.trim(),
+      designation: facForm.designation.trim() || 'Lecturer',
+      subject: facForm.subject.trim(),
+      mobile: facForm.mobile.trim() || '9816000000',
+      loginId: facForm.loginId.trim(),
+      password: facForm.password.trim(),
+    });
+
+    if (data.ok && data.state && data.member) {
+      onRefreshState(data.state);
+      onAuthChanged?.();
+      setIssuedCreds({
+        name: data.member.name,
+        designation: data.member.designation,
+        loginId: data.member.loginId,
+        password: facForm.password.trim(),
+      });
+      setFacNotice(`Registered ${data.member.name} and issued login credentials.`);
+      setFacForm({
+        name: '',
+        designation: 'Lecturer',
+        subject: '',
+        mobile: '',
+        loginId: '',
+        password: '',
+      });
+    } else {
+      setFacError(data.error || 'Could not register faculty member.');
+    }
+  };
+
+  const handleToggleFaculty = async (id: string) => {
+    setFacError(null);
+    setFacNotice(null);
+    const data = await apiToggleFacultyActive(id);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setFacNotice(
+        `${data.member?.name || 'Faculty'} account is now ${
+          data.member?.active ? 'Active' : 'Suspended'
+        }.`
+      );
+    } else {
+      setFacError(data.error || 'Could not update faculty status.');
+    }
+  };
+
+  const handleResetFacultyPass = async (member: {
+    id: string;
+    name: string;
+    designation: string;
+    loginId: string;
+  }) => {
+    setFacError(null);
+    setFacNotice(null);
+    setCopiedCreds(false);
+    const cleanPass = resetFacPass.trim();
+    const data = await apiResetFacultyPassword(member.id, cleanPass);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setIssuedCreds({
+        name: member.name,
+        designation: member.designation,
+        loginId: member.loginId,
+        password: cleanPass,
+      });
+      setResetFacId(null);
+      setResetFacPass('');
+      setFacNotice(`Password reset for ${member.name}. Share the updated credentials below.`);
+    } else {
+      setFacError(data.error || 'Could not reset password.');
+    }
+  };
+
+  const handleRemoveFaculty = async (id: string, name: string) => {
+    setFacError(null);
+    setFacNotice(null);
+    const data = await apiDeleteFaculty(id);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      onAuthChanged?.();
+      setFacNotice(`Removed "${name}" from Faculty directory.`);
+    } else {
+      setFacError(data.error || 'Could not remove faculty account.');
+    }
+  };
+
+  const handleCopyIssuedCredentials = async () => {
+    if (!issuedCreds) return;
+    const text = `DIET Kullu Portal — Faculty Login Credentials\nName: ${issuedCreds.name} (${issuedCreds.designation})\nLogin ID: ${issuedCreds.loginId}\nPassword: ${issuedCreds.password}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCreds(true);
+    } catch {
+      setCopiedCreds(false);
+    }
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminPassError(null);
+    setAdminPassNotice(null);
+    if (adminPassForm.newPassword.trim().length < 6) {
+      setAdminPassError('New Admin password must be at least 6 characters.');
+      return;
+    }
+    if (adminPassForm.newPassword.trim() !== adminPassForm.confirmPassword.trim()) {
+      setAdminPassError('New password and confirmation do not match.');
+      return;
+    }
+    const res = await apiAdminChangePassword(
+      adminPassForm.currentPassword,
+      adminPassForm.newPassword
+    );
+    if (res.ok) {
+      setAdminPassForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setAdminPassNotice('Admin password updated successfully.');
+    } else {
+      setAdminPassError(res.error || 'Failed to update Admin password.');
+    }
+  };
+
   const pendingLeavesCount = state.leaves.filter((l) => l.status === 'Pending').length;
   const pendingSubmissionsCount = state.assignments.filter(
     (a) => a.status === 'Submitted'
@@ -673,6 +869,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       label: 'Internship School Allocation',
       count: practicingSchools.length,
       icon: Building2,
+    },
+    {
+      id: 'faculty',
+      label: 'Teachers & Security',
+      count: state.faculty.length,
+      icon: KeyRound,
     },
     { id: 'geofences', label: 'Geofences & Windows', icon: MapPin },
     { id: 'calendar', label: '2026 HP Holidays', icon: Calendar },
@@ -730,25 +932,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           })}
         </nav>
 
-        <div className="hidden lg:block pt-3 border-t border-slate-100 px-2 space-y-1.5 text-[11px] text-slate-600">
-          <div className="flex items-center justify-between">
+        <div className="pt-3 border-t border-slate-100 px-2 space-y-2 text-[11px] text-slate-600">
+          <div className="hidden lg:flex items-center justify-between">
             <span>Pending Leaves</span>
             <span className="font-mono tabular-nums font-semibold text-slate-900">
               {pendingLeavesCount}
             </span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="hidden lg:flex items-center justify-between">
             <span>Assignment Submissions</span>
             <span className="font-mono tabular-nums font-semibold text-slate-900">
               {pendingSubmissionsCount}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span>Enrolled Trainees</span>
+          <div className="hidden lg:flex items-center justify-between">
+            <span>Registered Teachers</span>
             <span className="font-mono tabular-nums font-semibold text-slate-900">
-              {state.trainees.length}
+              {state.faculty.length}
             </span>
           </div>
+          <button
+            type="button"
+            onClick={onLockAdmin}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Lock Admin Portal
+          </button>
         </div>
       </aside>
 
@@ -2532,6 +2742,431 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: TEACHERS / FACULTY REGISTRATION & ADMIN SECURITY */}
+        {activeSection === 'faculty' && (
+          <div className="space-y-6">
+            {issuedCreds && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-emerald-900 flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-emerald-700" />
+                      Issued Faculty Login Credentials — Share with Teacher
+                    </h3>
+                    <p className="text-xs text-emerald-800 mt-0.5">
+                      Copy and hand over these credentials to{' '}
+                      <span className="font-semibold">{issuedCreds.name}</span> ({issuedCreds.designation}) for signing in to the Faculty / Lecturer Portal.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCopyIssuedCredentials}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedCreds ? 'Copied' : 'Copy Credentials'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIssuedCreds(null)}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-emerald-900 text-xs font-medium hover:bg-emerald-100 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white border border-emerald-200 rounded-lg p-3 text-xs">
+                  <div>
+                    <span className="text-slate-500 block">Teacher Name</span>
+                    <span className="font-semibold text-slate-900">{issuedCreds.name}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Faculty Login ID</span>
+                    <span className="font-mono font-bold text-[#1B365D] select-all">
+                      {issuedCreds.loginId}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Issued Password</span>
+                    <span className="font-mono font-bold text-[#1B365D] select-all">
+                      {issuedCreds.password}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Register Teacher / Faculty Form */}
+              <form
+                onSubmit={handleRegisterFaculty}
+                className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+              >
+                <div>
+                  <h2 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <UserPlus className="w-4 h-4" />
+                    Register Teacher / Faculty
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Create a teacher account and issue a Login ID & Password for the Faculty Portal
+                  </p>
+                </div>
+
+                <label className="block text-xs font-medium text-slate-700">
+                  Teacher Full Name
+                  <input
+                    required
+                    type="text"
+                    value={facForm.name}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      setFacForm((prev) => ({
+                        ...prev,
+                        name: nextName,
+                        loginId:
+                          prev.loginId === '' ||
+                          prev.loginId === suggestLoginIdFromName(prev.name)
+                            ? suggestLoginIdFromName(nextName)
+                            : prev.loginId,
+                      }));
+                    }}
+                    placeholder="e.g. Sh. Ajeet Bodh"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    Designation
+                    <select
+                      value={facForm.designation}
+                      onChange={(e) =>
+                        setFacForm({ ...facForm, designation: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="Lecturer">Lecturer</option>
+                      <option value="Senior Lecturer">Senior Lecturer</option>
+                      <option value="HOD / Academic Coordinator">HOD / Coordinator</option>
+                      <option value="Internship Mentor">Internship Mentor</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Subject / Dept.
+                    <input
+                      type="text"
+                      value={facForm.subject}
+                      onChange={(e) =>
+                        setFacForm({ ...facForm, subject: e.target.value })
+                      }
+                      placeholder="e.g. English / Pedagogy"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    Mobile No.
+                    <input
+                      type="tel"
+                      value={facForm.mobile}
+                      onChange={(e) =>
+                        setFacForm({ ...facForm, mobile: e.target.value })
+                      }
+                      placeholder="9805170709"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Assign Login ID
+                    <input
+                      required
+                      type="text"
+                      value={facForm.loginId}
+                      onChange={(e) =>
+                        setFacForm({ ...facForm, loginId: e.target.value })
+                      }
+                      placeholder="e.g. ajeet.bodh"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-700">
+                      Assign Password (min 6 chars)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFacForm({ ...facForm, password: generateSecureCredentialPassword() });
+                        setShowFacPassword(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B365D] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Generate Secure Password
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      required
+                      minLength={6}
+                      type={showFacPassword ? 'text' : 'password'}
+                      value={facForm.password}
+                      onChange={(e) =>
+                        setFacForm({ ...facForm, password: e.target.value })
+                      }
+                      placeholder="Enter or generate password..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowFacPassword((prev) => !prev)}
+                      aria-label={showFacPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showFacPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                >
+                  Register Teacher & Issue Login ID / Password
+                </button>
+
+                {facError && <p className="text-xs font-medium text-red-700">{facError}</p>}
+                {facNotice && <p className="text-xs font-medium text-emerald-700">{facNotice}</p>}
+              </form>
+
+              {/* Registered Teachers / Faculty Directory */}
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Registered Teachers & Faculty Directory ({state.faculty.length})
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Only active faculty registered here can sign in to the Faculty / Lecturer Portal
+                  </p>
+                </div>
+
+                {state.faculty.length === 0 ? (
+                  <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg bg-slate-50/70 px-4">
+                    <p className="text-xs font-semibold text-slate-700">
+                      No Teachers Registered Yet
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Register lecturers using the form on the left and provide them with their Login ID and Password.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {state.faculty.map((member) => (
+                      <div key={member.id} className="py-3.5 space-y-2.5 text-xs">
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                          <div>
+                            <p className="font-semibold text-slate-900">
+                              {member.name}{' '}
+                              <span className="text-slate-500 font-normal">
+                                · {member.designation}
+                                {member.subject ? ` (${member.subject})` : ''}
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">
+                              Login ID:{' '}
+                              <span className="font-bold text-[#1B365D]">{member.loginId}</span> ·
+                              Mobile: +91-{member.mobile} · Status:{' '}
+                              <span
+                                className={`font-semibold ${
+                                  member.active ? 'text-emerald-700' : 'text-red-700'
+                                }`}
+                              >
+                                {member.active ? 'Active' : 'Suspended'}
+                              </span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetFacId(resetFacId === member.id ? null : member.id);
+                                setResetFacPass(generateSecureCredentialPassword());
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              Reset Password
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFaculty(member.id)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              {member.active ? 'Suspend' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFaculty(member.id, member.name)}
+                              title="Remove teacher"
+                              className="px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+
+                        {resetFacId === member.id && (
+                          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              value={resetFacPass}
+                              onChange={(e) => setResetFacPass(e.target.value)}
+                              placeholder="New password (min 6 chars)"
+                              className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setResetFacPass(generateSecureCredentialPassword())
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Generate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleResetFacultyPass(member)}
+                              className="px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                            >
+                              Save & Issue
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetFacId(null);
+                                setResetFacPass('');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg text-xs text-slate-600 hover:underline cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Admin Password & Portal Lock Control */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <Lock className="w-4 h-4" />
+                    Admin Portal Password & Lock Security
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Update the Principal / Nodal Officer unlock password or lock the Admin workspace immediately
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onLockAdmin}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#1B365D] hover:bg-slate-50 shrink-0 cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Lock Admin Portal Now
+                </button>
+              </div>
+
+              {adminEnvLocked ? (
+                <p className="text-xs text-slate-700 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                  Admin unlock password is currently enforced by the server environment secret (<span className="font-mono font-semibold">ADMIN_PASSWORD</span>). To change it, update the secret in environment settings and restart the server.
+                </p>
+              ) : (
+                <form
+                  onSubmit={handleChangeAdminPassword}
+                  className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end pt-2 border-t border-slate-100"
+                >
+                  <label className="text-xs font-medium text-slate-700">
+                    Current Admin Password
+                    <input
+                      required
+                      type="password"
+                      value={adminPassForm.currentPassword}
+                      onChange={(e) =>
+                        setAdminPassForm({
+                          ...adminPassForm,
+                          currentPassword: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    New Admin Password
+                    <input
+                      required
+                      minLength={6}
+                      type="password"
+                      value={adminPassForm.newPassword}
+                      onChange={(e) =>
+                        setAdminPassForm({
+                          ...adminPassForm,
+                          newPassword: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Confirm New Password
+                    <input
+                      required
+                      minLength={6}
+                      type="password"
+                      value={adminPassForm.confirmPassword}
+                      onChange={(e) =>
+                        setAdminPassForm({
+                          ...adminPassForm,
+                          confirmPassword: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="py-2 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    Update Admin Password
+                  </button>
+                </form>
+              )}
+
+              {adminPassError && (
+                <p className="text-xs font-medium text-red-700">{adminPassError}</p>
+              )}
+              {adminPassNotice && (
+                <p className="text-xs font-medium text-emerald-700">{adminPassNotice}</p>
               )}
             </div>
           </div>

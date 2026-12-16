@@ -1,6 +1,7 @@
 import type {
   AssignmentRecord,
   AttendanceRecord,
+  FacultyMember,
   GeofenceBreachLog,
   GeofenceLocation,
   HolidayItem,
@@ -142,12 +143,15 @@ export const LEAVES_SEED: LeaveRequest[] = [];
 
 export const INTERNSHIP_LOGS_SEED: InternshipLog[] = [];
 
+export const FACULTY_SEED: FacultyMember[] = [];
+
 export const SMS_LOGS_SEED: SmsLog[] = [];
 
 export function createInitialPortalState(): PortalState {
   return {
     geofences: GEOFENCES_SEED,
     trainees: TRAINEES_SEED,
+    faculty: FACULTY_SEED,
     courses: SCERT_COURSES_SEED,
     assignments: buildInitialAssignments(),
     attendance: buildInitialAttendance(),

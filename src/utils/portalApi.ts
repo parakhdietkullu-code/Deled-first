@@ -3,6 +3,9 @@ import type {
   AssignmentRecord,
   AssignmentStatus,
   AttendanceRecord,
+  AuthStatus,
+  FacultyMember,
+  FacultySession,
   GeofenceLocation,
   HolidayItem,
   InternshipLog,
@@ -19,7 +22,72 @@ import {
   haversineDistanceMeters,
 } from './attendanceUtils.ts';
 
-const STORAGE_KEY = 'diet_kullu_portal_state_v4';
+const STORAGE_KEY = 'diet_kullu_portal_state_v5';
+const STATIC_AUTH_KEY = 'diet_kullu_static_auth_v1';
+
+interface StaticAuthStore {
+  adminPasswordHash?: string;
+  facultyCredentials: Record<string, string>;
+}
+
+// Active session tokens are kept strictly in JavaScript memory (never localStorage/sessionStorage).
+let adminToken: string | null = null;
+let facultyToken: string | null = null;
+
+async function sha256Hex(text: string): Promise<string> {
+  const data = new TextEncoder().encode(text);
+  const hashBuf = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashPasswordLocal(password: string): Promise<string> {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const salt = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const digest = await sha256Hex(`${salt}:${password}`);
+  return `${salt}:${digest}`;
+}
+
+async function verifyPasswordLocal(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split(':');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  const digest = await sha256Hex(`${parts[0]}:${password}`);
+  return digest === parts[1];
+}
+
+function loadStaticAuth(): StaticAuthStore {
+  try {
+    const raw = localStorage.getItem(STATIC_AUTH_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StaticAuthStore>;
+      return {
+        adminPasswordHash:
+          typeof parsed.adminPasswordHash === 'string'
+            ? parsed.adminPasswordHash
+            : undefined,
+        facultyCredentials:
+          parsed.facultyCredentials && typeof parsed.facultyCredentials === 'object'
+            ? parsed.facultyCredentials
+            : {},
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { facultyCredentials: {} };
+}
+
+function saveStaticAuth(store: StaticAuthStore): void {
+  try {
+    localStorage.setItem(STATIC_AUTH_KEY, JSON.stringify(store));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadLocalState(): PortalState {
   try {
@@ -27,6 +95,9 @@ function loadLocalState(): PortalState {
     if (raw) {
       const parsed = JSON.parse(raw) as PortalState;
       if (parsed && Array.isArray(parsed.trainees) && Array.isArray(parsed.courses)) {
+        if (!Array.isArray(parsed.faculty)) {
+          parsed.faculty = [];
+        }
         return parsed;
       }
     }
@@ -71,15 +142,28 @@ function appendSmsLocal(
 
 let hasApiServer: boolean | null = null;
 
+function resolveAuthToken(authScope?: 'ADMIN' | 'FACULTY' | 'STAFF'): string | null {
+  if (authScope === 'ADMIN') return adminToken;
+  if (authScope === 'FACULTY') return facultyToken;
+  if (authScope === 'STAFF') return adminToken || facultyToken;
+  return null;
+}
+
 async function tryServer<T>(
   url: string,
-  options?: RequestInit
+  options?: RequestInit,
+  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF'
 ): Promise<{ handled: boolean; ok: boolean; status: number; data: T | null }> {
   if (hasApiServer === false) {
     return { handled: false, ok: false, status: 0, data: null };
   }
   try {
-    const res = await fetch(url, options);
+    const token = resolveAuthToken(authScope);
+    const headers = new Headers(options?.headers || {});
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    const res = await fetch(url, { ...options, headers });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
       hasApiServer = false;
@@ -94,21 +178,414 @@ async function tryServer<T>(
   }
 }
 
+// --- AUTHENTICATION & ACCESS CONTROL API ---
+
+export async function apiGetAuthStatus(): Promise<AuthStatus> {
+  const srv = await tryServer<AuthStatus>('/api/auth/status');
+  if (srv.handled && srv.ok && srv.data) {
+    return srv.data;
+  }
+  const auth = loadStaticAuth();
+  const state = loadLocalState();
+  return {
+    adminConfigured: Boolean(auth.adminPasswordHash),
+    adminEnvLocked: false,
+    facultyCount: state.faculty.length,
+  };
+}
+
+export async function apiAdminSetup(password: string): Promise<{
+  ok: boolean;
+  error?: string;
+  adminConfigured?: boolean;
+  adminEnvLocked?: boolean;
+}> {
+  const clean = password.trim();
+  if (clean.length < 6) {
+    return { ok: false, error: 'Admin password must be at least 6 characters.' };
+  }
+
+  const srv = await tryServer<{
+    ok: boolean;
+    token?: string;
+    error?: string;
+    adminConfigured?: boolean;
+    adminEnvLocked?: boolean;
+  }>('/api/auth/admin/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: clean }),
+  });
+
+  if (srv.handled && srv.data) {
+    if (srv.ok && srv.data.token) {
+      adminToken = srv.data.token;
+    }
+    return srv.data;
+  }
+
+  const auth = loadStaticAuth();
+  if (auth.adminPasswordHash) {
+    return {
+      ok: false,
+      error: 'Admin password is already configured. Please unlock using your password.',
+    };
+  }
+  auth.adminPasswordHash = await hashPasswordLocal(clean);
+  saveStaticAuth(auth);
+  adminToken = 'static-admin-session';
+  return { ok: true, adminConfigured: true, adminEnvLocked: false };
+}
+
+export async function apiAdminLogin(password: string): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const clean = password.trim();
+  if (!clean) {
+    return { ok: false, error: 'Enter your Admin password.' };
+  }
+
+  const srv = await tryServer<{ ok: boolean; token?: string; error?: string }>(
+    '/api/auth/admin/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: clean }),
+    }
+  );
+  if (srv.handled && srv.data) {
+    if (srv.ok && srv.data.token) {
+      adminToken = srv.data.token;
+    }
+    return { ok: srv.ok && srv.data.ok, error: srv.data.error };
+  }
+
+  const auth = loadStaticAuth();
+  if (!auth.adminPasswordHash) {
+    return {
+      ok: false,
+      error: 'Admin password is not configured yet. Complete first-run setup first.',
+    };
+  }
+  const valid = await verifyPasswordLocal(clean, auth.adminPasswordHash);
+  if (!valid) {
+    return { ok: false, error: 'Incorrect Admin password.' };
+  }
+  adminToken = 'static-admin-session';
+  return { ok: true };
+}
+
+export async function apiAdminChangePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (newPassword.trim().length < 6) {
+    return { ok: false, error: 'New Admin password must be at least 6 characters.' };
+  }
+  const srv = await tryServer<{ ok: boolean; error?: string }>(
+    '/api/auth/admin/change-password',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        currentPassword: currentPassword.trim(),
+        newPassword: newPassword.trim(),
+      }),
+    },
+    'ADMIN'
+  );
+  if (srv.handled && srv.data) {
+    return srv.data;
+  }
+
+  if (!adminToken) {
+    return { ok: false, error: 'Admin password unlock required.' };
+  }
+  const auth = loadStaticAuth();
+  if (
+    !auth.adminPasswordHash ||
+    !(await verifyPasswordLocal(currentPassword.trim(), auth.adminPasswordHash))
+  ) {
+    return { ok: false, error: 'Current Admin password is incorrect.' };
+  }
+  auth.adminPasswordHash = await hashPasswordLocal(newPassword.trim());
+  saveStaticAuth(auth);
+  return { ok: true };
+}
+
+export async function apiFacultyLogin(
+  loginId: string,
+  password: string
+): Promise<{ ok: boolean; error?: string; faculty?: FacultySession }> {
+  const cleanId = loginId.trim();
+  if (!cleanId || !password) {
+    return {
+      ok: false,
+      error: 'Enter both Faculty Login ID and Password issued by Admin.',
+    };
+  }
+
+  const srv = await tryServer<{
+    ok: boolean;
+    token?: string;
+    error?: string;
+    faculty?: FacultySession;
+  }>('/api/auth/faculty/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ loginId: cleanId, password }),
+  });
+  if (srv.handled && srv.data) {
+    if (srv.ok && srv.data.token) {
+      facultyToken = srv.data.token;
+    }
+    return {
+      ok: Boolean(srv.ok && srv.data.ok),
+      error: srv.data.error,
+      faculty: srv.data.faculty,
+    };
+  }
+
+  const state = loadLocalState();
+  const auth = loadStaticAuth();
+  const member = state.faculty.find(
+    (f) => f.loginId.toLowerCase() === cleanId.toLowerCase()
+  );
+  const storedHash = member ? auth.facultyCredentials[member.id] : undefined;
+  if (!member || !storedHash || !(await verifyPasswordLocal(password, storedHash))) {
+    return { ok: false, error: 'Invalid Faculty Login ID or Password.' };
+  }
+  if (!member.active) {
+    return {
+      ok: false,
+      error: 'This Faculty account is currently suspended. Contact Admin.',
+    };
+  }
+  facultyToken = 'static-faculty-session';
+  return {
+    ok: true,
+    faculty: {
+      id: member.id,
+      loginId: member.loginId,
+      name: member.name,
+      designation: member.designation,
+    },
+  };
+}
+
+export async function apiLogout(role: 'ADMIN' | 'FACULTY'): Promise<void> {
+  await tryServer<{ ok: boolean }>(
+    '/api/auth/logout',
+    { method: 'POST' },
+    role
+  );
+  if (role === 'ADMIN') {
+    adminToken = null;
+  } else {
+    facultyToken = null;
+  }
+}
+
+// --- ADMIN FACULTY REGISTRATION & CREDENTIAL MANAGEMENT ---
+
+export async function apiCreateFaculty(payload: {
+  loginId: string;
+  name: string;
+  designation: string;
+  subject?: string;
+  mobile: string;
+  password: string;
+}): Promise<{ ok: boolean; error?: string; member?: FacultyMember; state: PortalState }> {
+  const srv = await tryServer<{
+    ok: boolean;
+    error?: string;
+    member?: FacultyMember;
+    state: PortalState;
+  }>(
+    '/api/faculty',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'ADMIN'
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+
+  const state = loadLocalState();
+  if (!adminToken) {
+    return { ok: false, error: 'Admin password unlock required.', state };
+  }
+  const cleanLoginId = payload.loginId.trim();
+  const cleanName = payload.name.trim();
+  const cleanPass = payload.password.trim();
+  if (cleanLoginId.length < 3 || !cleanName || cleanPass.length < 6) {
+    return {
+      ok: false,
+      error:
+        'Teacher Name, Login ID (min 3 characters), and Password (min 6 characters) are required.',
+      state,
+    };
+  }
+  if (state.faculty.some((f) => f.loginId.toLowerCase() === cleanLoginId.toLowerCase())) {
+    return {
+      ok: false,
+      error: `Login ID "${cleanLoginId}" is already assigned to another faculty member.`,
+      state,
+    };
+  }
+
+  const member: FacultyMember = {
+    id: `fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    loginId: cleanLoginId,
+    name: cleanName,
+    designation: payload.designation.trim() || 'Lecturer',
+    subject: payload.subject?.trim() || undefined,
+    mobile: payload.mobile.trim() || '9816000000',
+    active: true,
+    createdAt: new Date().toISOString(),
+  };
+
+  state.faculty.unshift(member);
+  saveLocalState(state);
+
+  const auth = loadStaticAuth();
+  auth.facultyCredentials[member.id] = await hashPasswordLocal(cleanPass);
+  saveStaticAuth(auth);
+
+  return { ok: true, member, state };
+}
+
+export async function apiToggleFacultyActive(id: string): Promise<{
+  ok: boolean;
+  error?: string;
+  member?: FacultyMember;
+  state: PortalState;
+}> {
+  const srv = await tryServer<{
+    ok: boolean;
+    error?: string;
+    member?: FacultyMember;
+    state: PortalState;
+  }>(`/api/faculty/${id}/toggle`, { method: 'PATCH' }, 'ADMIN');
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+
+  const state = loadLocalState();
+  if (!adminToken) {
+    return { ok: false, error: 'Admin password unlock required.', state };
+  }
+  const member = state.faculty.find((f) => f.id === id);
+  if (!member) {
+    return { ok: false, error: 'Faculty member not found.', state };
+  }
+  member.active = !member.active;
+  saveLocalState(state);
+  return { ok: true, member, state };
+}
+
+export async function apiResetFacultyPassword(
+  id: string,
+  password: string
+): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{
+    ok: boolean;
+    error?: string;
+    state: PortalState;
+  }>(
+    `/api/faculty/${id}/reset-password`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    },
+    'ADMIN'
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+
+  const state = loadLocalState();
+  if (!adminToken) {
+    return { ok: false, error: 'Admin password unlock required.', state };
+  }
+  const member = state.faculty.find((f) => f.id === id);
+  if (!member) {
+    return { ok: false, error: 'Faculty member not found.', state };
+  }
+  if (password.trim().length < 6) {
+    return { ok: false, error: 'New faculty password must be at least 6 characters.', state };
+  }
+  const auth = loadStaticAuth();
+  auth.facultyCredentials[member.id] = await hashPasswordLocal(password.trim());
+  saveStaticAuth(auth);
+  return { ok: true, state };
+}
+
+export async function apiDeleteFaculty(id: string): Promise<{
+  ok: boolean;
+  error?: string;
+  state: PortalState;
+}> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    `/api/faculty/${id}`,
+    { method: 'DELETE' },
+    'ADMIN'
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+
+  const state = loadLocalState();
+  if (!adminToken) {
+    return { ok: false, error: 'Admin password unlock required.', state };
+  }
+  state.faculty = state.faculty.filter((f) => f.id !== id);
+  saveLocalState(state);
+  const auth = loadStaticAuth();
+  delete auth.facultyCredentials[id];
+  saveStaticAuth(auth);
+  return { ok: true, state };
+}
+
+// --- PORTAL STATE & OPERATIONS ---
+
 export async function apiFetchState(): Promise<PortalState> {
   const srv = await tryServer<PortalState>('/api/state');
   if (srv.handled && srv.ok && srv.data) {
+    if (!Array.isArray(srv.data.faculty)) {
+      srv.data.faculty = [];
+    }
     saveLocalState(srv.data);
     return srv.data;
   }
   return loadLocalState();
 }
 
-export async function apiResetState(): Promise<{ ok: boolean; state: PortalState }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>('/api/reset', {
-    method: 'POST',
-  });
-  if (srv.handled && srv.data) return srv.data;
-  const seed = createInitialPortalState();
+export async function apiResetState(): Promise<{
+  ok: boolean;
+  error?: string;
+  state: PortalState;
+}> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    '/api/reset',
+    { method: 'POST' },
+    'ADMIN'
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+  const current = loadLocalState();
+  const seed = { ...createInitialPortalState(), faculty: current.faculty };
   saveLocalState(seed);
   return { ok: true, state: seed };
 }
@@ -134,14 +611,20 @@ export async function apiRestoreState(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ state: nextState }),
-    }
+    },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
   }
-  saveLocalState(nextState);
-  return { ok: true, state: nextState };
+  const current = loadLocalState();
+  const normalized: PortalState = {
+    ...nextState,
+    faculty: Array.isArray(nextState.faculty) ? nextState.faculty : current.faculty,
+  };
+  saveLocalState(normalized);
+  return { ok: true, state: normalized };
 }
 
 export async function apiMarkAttendance(payload: {
@@ -210,7 +693,12 @@ export async function apiMarkAttendance(payload: {
       allowedRadiusMeters: target.radiusMeters,
     });
     saveLocalState(state);
-    return { ok: false, error: `Attendance locked: ${holidayCheck.reason}.`, distanceMeters, state };
+    return {
+      ok: false,
+      error: `Attendance locked: ${holidayCheck.reason}.`,
+      distanceMeters,
+      state,
+    };
   }
 
   if (payload.mockGpsDetected) {
@@ -373,16 +861,23 @@ export async function apiMarkAttendance(payload: {
 
 export async function apiAbsenteeSweep(date: string): Promise<{
   ok: boolean;
+  error?: string;
   triggeredCount: number;
   state: PortalState;
 }> {
-  const srv = await tryServer<{ ok: boolean; triggeredCount: number; state: PortalState }>(
+  const srv = await tryServer<{
+    ok: boolean;
+    error?: string;
+    triggeredCount: number;
+    state: PortalState;
+  }>(
     '/api/attendance/absentee-sweep',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ date }),
-    }
+    },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -395,12 +890,21 @@ export async function apiAbsenteeSweep(date: string): Promise<{
     const holiday = getHolidayForDate(date, state.holidays, tr.gender);
     if (holiday.locked) return;
     const approvedLeave = state.leaves.find(
-      (l) => l.traineeId === tr.id && l.status === 'Approved' && date >= l.startDate && date <= l.endDate
+      (l) =>
+        l.traineeId === tr.id &&
+        l.status === 'Approved' &&
+        date >= l.startDate &&
+        date <= l.endDate
     );
     if (approvedLeave) return;
     const existing = state.attendance.find((a) => a.traineeId === tr.id && a.date === date);
     if (existing?.checkInTime) return;
-    const { mode, target } = getActiveTargetForTrainee(tr, date, state.geofences, state.internshipWindows);
+    const { mode, target } = getActiveTargetForTrainee(
+      tr,
+      date,
+      state.geofences,
+      state.internshipWindows
+    );
     if (!existing) {
       const rec: AttendanceRecord = {
         id: `att-${tr.id}-${date}`,
@@ -440,20 +944,26 @@ export async function apiAbsenteeSweep(date: string): Promise<{
 
 export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promise<{
   ok: boolean;
+  error?: string;
   added: number;
   updated: number;
   state: PortalState;
 }> {
   const srv = await tryServer<{
     ok: boolean;
+    error?: string;
     added: number;
     updated: number;
     state: PortalState;
-  }>('/api/trainees/bulk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ trainees }),
-  });
+  }>(
+    '/api/trainees/bulk',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trainees }),
+    },
+    'ADMIN'
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
@@ -480,7 +990,9 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
         )
       : undefined;
 
-    const existing = state.trainees.find((t) => t.rollNo.toLowerCase() === rollNo.toLowerCase());
+    const existing = state.trainees.find(
+      (t) => t.rollNo.toLowerCase() === rollNo.toLowerCase()
+    );
 
     let schoolId = existing?.assignedSchoolId || '';
     let schoolName = existing?.assignedSchoolName || 'Not Allocated';
@@ -571,11 +1083,15 @@ export async function apiAllocateInternshipSchool(payload: {
     error?: string;
     updatedCount?: number;
     state: PortalState;
-  }>('/api/trainees/allocate-school', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  }>(
+    '/api/trainees/allocate-school',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'ADMIN'
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
@@ -613,11 +1129,13 @@ export async function apiAllocateInternshipSchool(payload: {
 
 export async function apiDeleteTrainee(id: string): Promise<{
   ok: boolean;
+  error?: string;
   state: PortalState;
 }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/trainees/${id}`,
-    { method: 'DELETE' }
+    { method: 'DELETE' },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -636,25 +1154,41 @@ export async function apiDeleteTrainee(id: string): Promise<{
 
 export async function apiSaveGeofence(loc: Partial<GeofenceLocation>): Promise<{
   ok: boolean;
+  error?: string;
   state: PortalState;
 }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>('/api/geofences', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(loc),
-  });
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    '/api/geofences',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(loc),
+    },
+    'ADMIN'
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
   }
   const state = loadLocalState();
   const existing = loc.id ? state.geofences.find((g) => g.id === loc.id) : null;
-  if (existing && loc.name && typeof loc.lat === 'number' && typeof loc.lng === 'number' && typeof loc.radiusMeters === 'number') {
+  if (
+    existing &&
+    loc.name &&
+    typeof loc.lat === 'number' &&
+    typeof loc.lng === 'number' &&
+    typeof loc.radiusMeters === 'number'
+  ) {
     existing.name = loc.name;
     existing.lat = loc.lat;
     existing.lng = loc.lng;
     existing.radiusMeters = loc.radiusMeters;
-  } else if (loc.name && typeof loc.lat === 'number' && typeof loc.lng === 'number' && typeof loc.radiusMeters === 'number') {
+  } else if (
+    loc.name &&
+    typeof loc.lat === 'number' &&
+    typeof loc.lng === 'number' &&
+    typeof loc.radiusMeters === 'number'
+  ) {
     state.geofences.push({
       id: `loc-${Date.now()}`,
       name: loc.name,
@@ -677,7 +1211,8 @@ export async function apiDeleteGeofence(id: string): Promise<{
 }> {
   const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/geofences/${id}`,
-    { method: 'DELETE' }
+    { method: 'DELETE' },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -747,13 +1282,18 @@ export async function apiSubmitLeave(payload: Partial<LeaveRequest>): Promise<{
 export async function apiDecideLeave(
   id: string,
   status: 'Approved' | 'Rejected',
-  reviewedBy: string
-): Promise<{ ok: boolean; state: PortalState }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(`/api/leaves/${id}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status, reviewedBy }),
-  });
+  reviewedBy: string,
+  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'STAFF'
+): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    `/api/leaves/${id}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, reviewedBy }),
+    },
+    actorRole
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
@@ -822,7 +1362,8 @@ export async function apiSaveAssignments(
     internalMarks: number | null;
     remarks?: string;
     updatedBy?: string;
-  }>
+  }>,
+  actorRole?: 'ADMIN' | 'FACULTY'
 ): Promise<{ ok: boolean; error?: string; state: PortalState }> {
   const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     '/api/assignments/bulk',
@@ -830,7 +1371,8 @@ export async function apiSaveAssignments(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ updates }),
-    }
+    },
+    actorRole
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -873,8 +1415,8 @@ export async function apiSaveAssignments(
 
 export async function apiSubmitInternshipLog(
   payload: Partial<InternshipLog>
-): Promise<{ ok: boolean; state: PortalState }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     '/api/internship/log',
     {
       method: 'POST',
@@ -905,13 +1447,18 @@ export async function apiSubmitInternshipLog(
   return { ok: true, state };
 }
 
-export async function apiToggleVerifyInternshipLog(id: string): Promise<{
+export async function apiToggleVerifyInternshipLog(
+  id: string,
+  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'STAFF'
+): Promise<{
   ok: boolean;
+  error?: string;
   state: PortalState;
 }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/internship/log/${id}/verify`,
-    { method: 'PATCH' }
+    { method: 'PATCH' },
+    actorRole
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -927,14 +1474,15 @@ export async function apiToggleVerifyInternshipLog(id: string): Promise<{
 export async function apiToggleInternshipWindow(
   year: 1 | 2,
   active: boolean
-): Promise<{ ok: boolean; state: PortalState }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     '/api/internship/window',
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ year, active }),
-    }
+    },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -958,7 +1506,8 @@ export async function apiAddHoliday(payload: Partial<HolidayItem>): Promise<{
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }
+    },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -994,11 +1543,13 @@ export async function apiAddHoliday(payload: Partial<HolidayItem>): Promise<{
 
 export async function apiToggleHoliday(id: string): Promise<{
   ok: boolean;
+  error?: string;
   state: PortalState;
 }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/holidays/${id}/toggle`,
-    { method: 'PATCH' }
+    { method: 'PATCH' },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -1013,11 +1564,13 @@ export async function apiToggleHoliday(id: string): Promise<{
 
 export async function apiDeleteHoliday(id: string): Promise<{
   ok: boolean;
+  error?: string;
   state: PortalState;
 }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     `/api/holidays/${id}`,
-    { method: 'DELETE' }
+    { method: 'DELETE' },
+    'ADMIN'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -1031,12 +1584,16 @@ export async function apiDeleteHoliday(id: string): Promise<{
 
 export async function apiUpdateSmsConfig(
   patch: Partial<PortalState['smsConfig']>
-): Promise<{ ok: boolean; state: PortalState }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>('/api/sms/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
+): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    '/api/sms/config',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    'ADMIN'
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
@@ -1050,12 +1607,16 @@ export async function apiUpdateSmsConfig(
 export async function apiSendTestSms(payload: {
   recipientName: string;
   mobile: string;
-}): Promise<{ ok: boolean; state: PortalState }> {
-  const srv = await tryServer<{ ok: boolean; state: PortalState }>('/api/sms/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+}): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    '/api/sms/test',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'ADMIN'
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;

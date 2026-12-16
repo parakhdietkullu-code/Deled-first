@@ -7,11 +7,12 @@ import {
   ClipboardCheck,
   Clock,
   FileCheck2,
+  LogOut,
   Save,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { AssignmentStatus, PortalState } from '../types.ts';
+import type { AssignmentStatus, FacultySession, PortalState } from '../types.ts';
 import { formatMinutesTo12h } from '../utils/attendanceUtils.ts';
 import { AnalyticsDashboard } from './AnalyticsDashboard.tsx';
 import {
@@ -22,18 +23,22 @@ import {
 
 interface FacultyPortalProps {
   state: PortalState;
+  facultySession: FacultySession;
   activeSection: string;
   onSectionChange: (section: string) => void;
   onRefreshState: (next: PortalState) => void;
   onOpenAdminRoster?: () => void;
+  onLogoutFaculty: () => void;
 }
 
 export const FacultyPortal: React.FC<FacultyPortalProps> = ({
   state,
+  facultySession,
   activeSection,
   onSectionChange,
   onRefreshState,
   onOpenAdminRoster,
+  onLogoutFaculty,
 }) => {
   const [selectedDate, setSelectedDate] = useState<string>('2026-12-16');
   const [liveYearFilter, setLiveYearFilter] = useState<'ALL' | 1 | 2>('ALL');
@@ -106,6 +111,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     if (!activeCourse || matrixTrainees.length === 0) return;
     setSavingMatrix(true);
     setMatrixMsg(null);
+    const facultyActorLabel = `${facultySession.name} (${facultySession.designation})`;
     const updates = matrixTrainees.map((tr) => {
       const d = draftAssignments[tr.id] || {
         status: 'Not Submitted' as AssignmentStatus,
@@ -120,11 +126,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
         status: d.status,
         internalMarks: Number.isNaN(parsedMarks as number) ? null : parsedMarks,
         remarks: d.remarks,
-        updatedBy: 'Sh. Ajeet Bodh (Faculty)',
+        updatedBy: facultyActorLabel,
       };
     });
 
-    const data = await apiSaveAssignments(updates);
+    const data = await apiSaveAssignments(updates, 'FACULTY');
     setSavingMatrix(false);
     if (data.ok && data.state) {
       onRefreshState(data.state);
@@ -140,14 +146,15 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     id: string,
     status: 'Approved' | 'Rejected'
   ) => {
-    const data = await apiDecideLeave(id, status, 'Sh. Ajeet Bodh (Lecturer)');
+    const facultyActorLabel = `${facultySession.name} (${facultySession.designation})`;
+    const data = await apiDecideLeave(id, status, facultyActorLabel, 'FACULTY');
     if (data.ok && data.state) {
       onRefreshState(data.state);
     }
   };
 
   const handleToggleVerifyLog = async (id: string) => {
-    const data = await apiToggleVerifyInternshipLog(id);
+    const data = await apiToggleVerifyInternshipLog(id, 'FACULTY');
     if (data.ok && data.state) {
       onRefreshState(data.state);
     }
@@ -192,12 +199,12 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Workspace Sidebar Rail */}
       <aside className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-3 lg:sticky lg:top-6 space-y-3">
-        <div className="px-2 pt-1 pb-2 border-b border-slate-100 hidden lg:block">
-          <p className="text-xs font-semibold text-[#1B365D]">
-            Faculty Academic Desk
+        <div className="px-2 pt-1 pb-2 border-b border-slate-100">
+          <p className="text-xs font-semibold text-[#1B365D] truncate">
+            {facultySession.name}
           </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Lecturer Monitoring & Evaluation
+          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+            {facultySession.designation} · ID: <span className="font-mono">{facultySession.loginId}</span>
           </p>
         </div>
 
@@ -234,14 +241,14 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
           })}
         </nav>
 
-        <div className="hidden lg:block pt-3 border-t border-slate-100 px-2 space-y-1.5 text-[11px] text-slate-600">
-          <div className="flex items-center justify-between">
+        <div className="pt-3 border-t border-slate-100 px-2 space-y-2 text-[11px] text-slate-600">
+          <div className="hidden lg:flex items-center justify-between">
             <span>Enrolled Trainees</span>
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
               {state.trainees.length}
             </span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="hidden lg:flex items-center justify-between">
             <span>Pending Leaves</span>
             <span className="font-mono font-semibold text-amber-700 tabular-nums">
               {pendingLeavesCount}
@@ -251,12 +258,20 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
             <button
               type="button"
               onClick={onOpenAdminRoster}
-              className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+              className="mt-1 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
               Enroll Trainees
             </button>
           )}
+          <button
+            type="button"
+            onClick={onLogoutFaculty}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out / Lock
+          </button>
         </div>
       </aside>
 

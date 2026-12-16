@@ -1,25 +1,59 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  Eye,
+  EyeOff,
   GraduationCap,
   HelpCircle,
+  KeyRound,
+  Lock,
   MessageCircle,
   Phone,
   Shield,
   UserCheck,
 } from 'lucide-react';
-import type { PortalState, UserRole } from './types.ts';
+import type { AuthStatus, FacultySession, PortalState, UserRole } from './types.ts';
 import { TraineePortal } from './components/TraineePortal.tsx';
 import { FacultyPortal } from './components/FacultyPortal.tsx';
 import { AdminPortal } from './components/AdminPortal.tsx';
 import { HelpSupportSection } from './components/HelpSupportSection.tsx';
-import { apiFetchState } from './utils/portalApi.ts';
+import {
+  apiAdminLogin,
+  apiAdminSetup,
+  apiFacultyLogin,
+  apiFetchState,
+  apiGetAuthStatus,
+  apiLogout,
+} from './utils/portalApi.ts';
 
 export default function App() {
   const [state, setState] = useState<PortalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<UserRole>('ADMIN');
+
+  // Authentication & portal lock state (kept in memory only)
+  const [authStatus, setAuthStatus] = useState<AuthStatus>({
+    adminConfigured: false,
+    adminEnvLocked: false,
+    facultyCount: 0,
+  });
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [facultySession, setFacultySession] = useState<FacultySession | null>(null);
+
+  // Admin lock / first-run setup form
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [adminConfirmInput, setAdminConfirmInput] = useState('');
+  const [showAdminPass, setShowAdminPass] = useState(false);
+  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+  const [adminAuthBusy, setAdminAuthBusy] = useState(false);
+
+  // Faculty login form
+  const [facLoginIdInput, setFacLoginIdInput] = useState('');
+  const [facPasswordInput, setFacPasswordInput] = useState('');
+  const [showFacLoginPass, setShowFacLoginPass] = useState(false);
+  const [facAuthError, setFacAuthError] = useState<string | null>(null);
+  const [facAuthBusy, setFacAuthBusy] = useState(false);
 
   // Per-role sub-section state so top-bar nav links route cleanly
   const [showHelpTab, setShowHelpTab] = useState(false);
@@ -30,12 +64,22 @@ export default function App() {
   const [campusImgError, setCampusImgError] = useState(false);
   const [emblemImgError, setEmblemImgError] = useState(false);
 
+  const refreshAuthStatus = async () => {
+    try {
+      const auth = await apiGetAuthStatus();
+      setAuthStatus(auth);
+    } catch {
+      // ignore transient status errors
+    }
+  };
+
   useEffect(() => {
     let active = true;
-    apiFetchState()
-      .then((data) => {
+    Promise.all([apiFetchState(), apiGetAuthStatus()])
+      .then(([data, auth]) => {
         if (active) {
           setState(data);
+          setAuthStatus(auth);
           if (data.trainees.length === 0) {
             setRole('ADMIN');
             setAdminSection('roster');
@@ -57,6 +101,74 @@ export default function App() {
   const handleRoleSwitch = (nextRole: UserRole) => {
     setRole(nextRole);
     setShowHelpTab(false);
+    setAdminAuthError(null);
+    setFacAuthError(null);
+  };
+
+  const handleAdminSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminAuthError(null);
+    if (adminPasswordInput.trim().length < 6) {
+      setAdminAuthError('Admin password must be at least 6 characters.');
+      return;
+    }
+    if (adminPasswordInput.trim() !== adminConfirmInput.trim()) {
+      setAdminAuthError('Passwords do not match.');
+      return;
+    }
+    setAdminAuthBusy(true);
+    const res = await apiAdminSetup(adminPasswordInput);
+    setAdminAuthBusy(false);
+    if (res.ok) {
+      setAdminPasswordInput('');
+      setAdminConfirmInput('');
+      setAdminUnlocked(true);
+      await refreshAuthStatus();
+    } else {
+      setAdminAuthError(res.error || 'Could not configure Admin password.');
+    }
+  };
+
+  const handleAdminUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminAuthError(null);
+    setAdminAuthBusy(true);
+    const res = await apiAdminLogin(adminPasswordInput);
+    setAdminAuthBusy(false);
+    if (res.ok) {
+      setAdminPasswordInput('');
+      setAdminUnlocked(true);
+    } else {
+      setAdminAuthError(res.error || 'Incorrect Admin password.');
+    }
+  };
+
+  const handleLockAdmin = async () => {
+    await apiLogout('ADMIN');
+    setAdminUnlocked(false);
+    setAdminPasswordInput('');
+    setAdminAuthError(null);
+  };
+
+  const handleFacultyLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFacAuthError(null);
+    setFacAuthBusy(true);
+    const res = await apiFacultyLogin(facLoginIdInput, facPasswordInput);
+    setFacAuthBusy(false);
+    if (res.ok && res.faculty) {
+      setFacultySession(res.faculty);
+      setFacPasswordInput('');
+    } else {
+      setFacAuthError(res.error || 'Invalid Faculty Login ID or Password.');
+    }
+  };
+
+  const handleLogoutFaculty = async () => {
+    await apiLogout('FACULTY');
+    setFacultySession(null);
+    setFacPasswordInput('');
+    setFacAuthError(null);
   };
 
   const navigateQuick = (target: 'attendance' | 'academics' | 'calendar' | 'help') => {
@@ -189,10 +301,30 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
                   {(
                     [
-                      { id: 'ADMIN' as const, label: 'Admin (Principal / Nodal)', icon: Shield },
-                      { id: 'FACULTY' as const, label: 'Faculty / Lecturer', icon: UserCheck },
-                      { id: 'TRAINEE_PART_1' as const, label: 'Trainee – Part I', icon: GraduationCap },
-                      { id: 'TRAINEE_PART_2' as const, label: 'Trainee – Part II', icon: Building2 },
+                      {
+                        id: 'ADMIN' as const,
+                        label: 'Admin (Principal / Nodal)',
+                        icon: Shield,
+                        locked: !adminUnlocked,
+                      },
+                      {
+                        id: 'FACULTY' as const,
+                        label: 'Faculty / Lecturer',
+                        icon: UserCheck,
+                        locked: !facultySession,
+                      },
+                      {
+                        id: 'TRAINEE_PART_1' as const,
+                        label: 'Trainee – Part I',
+                        icon: GraduationCap,
+                        locked: false,
+                      },
+                      {
+                        id: 'TRAINEE_PART_2' as const,
+                        label: 'Trainee – Part II',
+                        icon: Building2,
+                        locked: false,
+                      },
                     ]
                   ).map((item) => {
                     const Icon = item.icon;
@@ -210,6 +342,7 @@ export default function App() {
                       >
                         <Icon className="w-3.5 h-3.5" />
                         {item.label}
+                        {item.locked && <Lock className="w-3 h-3 opacity-75" />}
                       </button>
                     );
                   })}
@@ -311,16 +444,224 @@ export default function App() {
           </div>
         ) : showHelpTab ? (
           <HelpSupportSection />
+        ) : role === 'ADMIN' && !adminUnlocked ? (
+          <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-lg bg-[#1B365D] text-white flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-[#1B365D]">
+                  {authStatus.adminConfigured
+                    ? 'Admin Portal Locked — Password Required'
+                    : 'First-Time Admin Security Setup'}
+                </h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  {authStatus.adminConfigured
+                    ? 'Enter the Principal / Nodal Officer Admin password to unlock trainee roster, approvals, school allocation, and teacher credential issuance.'
+                    : 'Set the Principal / Nodal Officer Admin password now to lock and protect the Admin Command Portal.'}
+                </p>
+              </div>
+            </div>
+
+            {!authStatus.adminConfigured ? (
+              <form onSubmit={handleAdminSetupSubmit} className="space-y-4">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Create Admin Password (min 6 characters)
+                  </label>
+                  <div className="relative">
+                    <input
+                      required
+                      minLength={6}
+                      type={showAdminPass ? 'text' : 'password'}
+                      value={adminPasswordInput}
+                      onChange={(e) => setAdminPasswordInput(e.target.value)}
+                      placeholder="Enter new Admin password..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 pr-9 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPass((p) => !p)}
+                      aria-label={showAdminPass ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showAdminPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <label className="block text-xs font-medium text-slate-700">
+                  Confirm Admin Password
+                  <input
+                    required
+                    minLength={6}
+                    type={showAdminPass ? 'text' : 'password'}
+                    value={adminConfirmInput}
+                    onChange={(e) => setAdminConfirmInput(e.target.value)}
+                    placeholder="Re-enter Admin password..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs"
+                  />
+                </label>
+
+                {adminAuthError && (
+                  <p className="text-xs font-medium text-red-700">{adminAuthError}</p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={adminAuthBusy}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+                >
+                  {adminAuthBusy ? 'Configuring Lock...' : 'Set Admin Password & Unlock Portal'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleAdminUnlockSubmit} className="space-y-4">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Admin Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      required
+                      type={showAdminPass ? 'text' : 'password'}
+                      value={adminPasswordInput}
+                      onChange={(e) => setAdminPasswordInput(e.target.value)}
+                      placeholder="Enter Admin unlock password..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 pr-9 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPass((p) => !p)}
+                      aria-label={showAdminPass ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showAdminPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {authStatus.adminEnvLocked && (
+                  <p className="text-[11px] text-slate-500">
+                    Managed via server <span className="font-mono">ADMIN_PASSWORD</span> configuration.
+                  </p>
+                )}
+
+                {adminAuthError && (
+                  <p className="text-xs font-medium text-red-700">{adminAuthError}</p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={adminAuthBusy}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+                >
+                  {adminAuthBusy ? 'Verifying...' : 'Unlock Admin Portal'}
+                </button>
+              </form>
+            )}
+          </div>
         ) : role === 'ADMIN' ? (
           <AdminPortal
             state={state}
             activeSection={adminSection}
             onSectionChange={setAdminSection}
             onRefreshState={setState}
+            adminEnvLocked={authStatus.adminEnvLocked}
+            onLockAdmin={handleLockAdmin}
+            onAuthChanged={refreshAuthStatus}
           />
-        ) : role === 'FACULTY' ? (
+        ) : role === 'FACULTY' && !facultySession ? (
+          <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-lg bg-[#1B365D] text-white flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-[#1B365D]">
+                  Faculty / Teacher Sign-In Required
+                </h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  Enter the Login ID and Password issued by Admin to access live attendance monitoring, leave approvals, SCERT assignment grading, and internship diary verification.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleFacultyLoginSubmit} className="space-y-4">
+              <label className="block text-xs font-medium text-slate-700">
+                Faculty Login ID
+                <input
+                  required
+                  type="text"
+                  value={facLoginIdInput}
+                  onChange={(e) => setFacLoginIdInput(e.target.value)}
+                  placeholder="e.g. ajeet.bodh"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs font-mono"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    required
+                    type={showFacLoginPass ? 'text' : 'password'}
+                    value={facPasswordInput}
+                    onChange={(e) => setFacPasswordInput(e.target.value)}
+                    placeholder="Enter password issued by Admin..."
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 pr-9 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowFacLoginPass((p) => !p)}
+                    aria-label={showFacLoginPass ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    {showFacLoginPass ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {facAuthError && (
+                <p className="text-xs font-medium text-red-700">{facAuthError}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={facAuthBusy}
+                className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+              >
+                {facAuthBusy ? 'Signing In...' : 'Sign In to Faculty Portal'}
+              </button>
+            </form>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Registered faculty accounts: <strong className="font-mono text-slate-700">{state.faculty.length}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setRole('ADMIN');
+                  setAdminSection('faculty');
+                }}
+                className="font-semibold text-[#1B365D] hover:underline text-left sm:text-right cursor-pointer"
+              >
+                Open Admin Portal to Register Teachers
+              </button>
+            </div>
+          </div>
+        ) : role === 'FACULTY' && facultySession ? (
           <FacultyPortal
             state={state}
+            facultySession={facultySession}
             activeSection={facultySection}
             onSectionChange={setFacultySection}
             onRefreshState={setState}
@@ -328,6 +669,7 @@ export default function App() {
               setRole('ADMIN');
               setAdminSection('roster');
             }}
+            onLogoutFaculty={handleLogoutFaculty}
           />
         ) : role === 'TRAINEE_PART_1' ? (
           <TraineePortal

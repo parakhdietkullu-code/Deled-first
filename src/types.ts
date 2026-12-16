@@ -1,4 +1,4 @@
-export type UserRole = 'ADMIN' | 'TRAINEE_PART_1' | 'TRAINEE_PART_2';
+export type UserRole = 'ADMIN' | 'FACULTY' | 'TRAINEE_PART_1' | 'TRAINEE_PART_2';
 
 export type AssignmentStatus =
   | 'Not Submitted'
@@ -193,9 +193,34 @@ export interface SmsLog {
   deliveryStatus: 'Delivered' | 'Queued' | 'Failed';
 }
 
+export interface FacultyMember {
+  id: string;
+  loginId: string;
+  name: string;
+  designation: string;
+  subject?: string;
+  mobile: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface FacultySession {
+  id: string;
+  loginId: string;
+  name: string;
+  designation: string;
+}
+
+export interface AuthStatus {
+  adminConfigured: boolean;
+  adminEnvLocked: boolean;
+  facultyCount: number;
+}
+
 export interface PortalState {
   geofences: GeofenceLocation[];
   trainees: Trainee[];
+  faculty: FacultyMember[];
   courses: ScertCourse[];
   assignments: AssignmentRecord[];
   attendance: AttendanceRecord[];
