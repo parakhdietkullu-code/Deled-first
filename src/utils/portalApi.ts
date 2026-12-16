@@ -19,7 +19,7 @@ import {
   haversineDistanceMeters,
 } from './attendanceUtils.ts';
 
-const STORAGE_KEY = 'diet_kullu_portal_state_v1';
+const STORAGE_KEY = 'diet_kullu_portal_state_v2';
 
 function loadLocalState(): PortalState {
   try {
@@ -546,6 +546,29 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
   });
   saveLocalState(state);
   return { ok: true, added, updated, state };
+}
+
+export async function apiDeleteTrainee(id: string): Promise<{
+  ok: boolean;
+  state: PortalState;
+}> {
+  const srv = await tryServer<{ ok: boolean; state: PortalState }>(
+    `/api/trainees/${id}`,
+    { method: 'DELETE' }
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+  const state = loadLocalState();
+  state.trainees = state.trainees.filter((t) => t.id !== id);
+  state.assignments = state.assignments.filter((a) => a.traineeId !== id);
+  state.attendance = state.attendance.filter((a) => a.traineeId !== id);
+  state.leaves = state.leaves.filter((l) => l.traineeId !== id);
+  state.internshipLogs = state.internshipLogs.filter((l) => l.traineeId !== id);
+  state.breachLogs = state.breachLogs.filter((b) => b.traineeId !== id);
+  saveLocalState(state);
+  return { ok: true, state };
 }
 
 export async function apiSaveGeofence(loc: Partial<GeofenceLocation>): Promise<{

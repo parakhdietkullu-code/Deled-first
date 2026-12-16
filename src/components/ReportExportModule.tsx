@@ -510,32 +510,40 @@ export const ReportExportModule: React.FC<ReportExportModuleProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {musterRows.map((r) => (
-                  <tr key={r.rollNo} className="hover:bg-slate-50/70">
-                    <td className="py-2 px-3 font-mono font-semibold text-[#1B365D]">
-                      {r.rollNo}
-                    </td>
-                    <td className="py-2 px-3 font-medium text-slate-900">{r.name}</td>
-                    <td className="py-2 px-3 text-slate-600">{r.batch}</td>
-                    <td className="py-2 px-3 text-slate-600">{r.school}</td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums">{r.workingDays}</td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">
-                      {r.present}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-700">
-                      {r.late}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-sky-700">
-                      {r.leaveOrHalfDay}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-red-700">
-                      {r.absent}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                      {r.attendancePct}
+                {musterRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="py-10 px-4 text-center text-xs text-slate-500">
+                      No trainees enrolled for the selected batch. Enroll trainees in the Admin Roster to generate and export Muster Rolls.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  musterRows.map((r) => (
+                    <tr key={r.rollNo} className="hover:bg-slate-50/70">
+                      <td className="py-2 px-3 font-mono font-semibold text-[#1B365D]">
+                        {r.rollNo}
+                      </td>
+                      <td className="py-2 px-3 font-medium text-slate-900">{r.name}</td>
+                      <td className="py-2 px-3 text-slate-600">{r.batch}</td>
+                      <td className="py-2 px-3 text-slate-600">{r.school}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">{r.workingDays}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                        {r.present}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-amber-700">
+                        {r.late}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-sky-700">
+                        {r.leaveOrHalfDay}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-red-700">
+                        {r.absent}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                        {r.attendancePct}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           ) : (
@@ -551,23 +559,31 @@ export const ReportExportModule: React.FC<ReportExportModuleProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {assessmentRows.slice(0, 40).map((r, i) => (
-                  <tr key={`${r.rollNo}-${r.courseCode}-${i}`} className="hover:bg-slate-50/70">
-                    <td className="py-2 px-3 font-mono font-semibold text-[#1B365D]">
-                      {r.rollNo}
+                {assessmentRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 px-4 text-center text-xs text-slate-500">
+                      No trainee assessment entries available for this filter. Enroll trainees first to compile SCERT internal marks.
                     </td>
-                    <td className="py-2 px-3 font-medium text-slate-900">{r.name}</td>
-                    <td className="py-2 px-3 text-slate-700">
-                      <span className="font-mono font-semibold mr-1">{r.courseCode}</span>
-                      {r.courseTitle}
-                    </td>
-                    <td className="py-2 px-3 font-medium text-slate-800">{r.status}</td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
-                      {r.internalMarks} / {r.maxMarks}
-                    </td>
-                    <td className="py-2 px-3 text-slate-600">{r.remarks}</td>
                   </tr>
-                ))}
+                ) : (
+                  assessmentRows.slice(0, 40).map((r, i) => (
+                    <tr key={`${r.rollNo}-${r.courseCode}-${i}`} className="hover:bg-slate-50/70">
+                      <td className="py-2 px-3 font-mono font-semibold text-[#1B365D]">
+                        {r.rollNo}
+                      </td>
+                      <td className="py-2 px-3 font-medium text-slate-900">{r.name}</td>
+                      <td className="py-2 px-3 text-slate-700">
+                        <span className="font-mono font-semibold mr-1">{r.courseCode}</span>
+                        {r.courseTitle}
+                      </td>
+                      <td className="py-2 px-3 font-medium text-slate-800">{r.status}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                        {r.internalMarks} / {r.maxMarks}
+                      </td>
+                      <td className="py-2 px-3 text-slate-600">{r.remarks}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           )}

@@ -1,26 +1,42 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  BarChart3,
   BellRing,
   Calendar,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
   Download,
+  FileSpreadsheet,
   MapPin,
   MessageSquare,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserPlus,
   Users,
+  X,
 } from 'lucide-react';
-import type { HolidayCategory, PortalState, Trainee } from '../types.ts';
+import type {
+  AssignmentStatus,
+  HolidayCategory,
+  PortalState,
+  Trainee,
+} from '../types.ts';
 import { AnalyticsDashboard } from './AnalyticsDashboard.tsx';
 import { ReportExportModule } from './ReportExportModule.tsx';
 import {
   apiAbsenteeSweep,
   apiAddHoliday,
   apiBulkTrainees,
+  apiDecideLeave,
   apiDeleteHoliday,
+  apiDeleteTrainee,
   apiResetState,
+  apiSaveAssignments,
   apiSaveGeofence,
   apiSendTestSms,
   apiToggleHoliday,
@@ -60,7 +76,70 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const data = await apiResetState();
     if (data.ok && data.state) {
       onRefreshState(data.state);
-      setSweepNotice('Portal dataset reset to official DIET Kullu defaults.');
+      setSweepNotice('Portal dataset reset to clean institutional defaults.');
+    }
+  };
+
+  // Single Trainee Enrollment Form State
+  const practicingSchools = useMemo(
+    () => state.geofences.filter((g) => g.type === 'PRACTICING_SCHOOL'),
+    [state.geofences]
+  );
+
+  const [singleForm, setSingleForm] = useState({
+    rollNo: '',
+    name: '',
+    year: '1' as '1' | '2',
+    gender: 'Female' as 'Female' | 'Male',
+    mobile: '',
+    email: '',
+    assignedSchoolId: practicingSchools[0]?.id || 'sch-gsss-bhunter',
+  });
+  const [singleMsg, setSingleMsg] = useState<string | null>(null);
+
+  const handleAddSingleTrainee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSingleMsg(null);
+    const school = practicingSchools.find((s) => s.id === singleForm.assignedSchoolId);
+    const yearNum: 1 | 2 = singleForm.year === '2' ? 2 : 1;
+    const data = await apiBulkTrainees([
+      {
+        rollNo: singleForm.rollNo.trim(),
+        name: singleForm.name.trim(),
+        year: yearNum,
+        batch: yearNum === 1 ? '2025-27' : '2024-26',
+        gender: singleForm.gender,
+        mobile: singleForm.mobile.trim() || '9816000000',
+        email:
+          singleForm.email.trim() ||
+          `${singleForm.rollNo.trim().toLowerCase()}@dietkullu.edu.in`,
+        assignedSchoolId: school?.id || 'sch-gsss-bhunter',
+        assignedSchoolName:
+          school?.name || 'GSSS Bhunter (Govt. Sr. Sec. School)',
+        schoolLat: school?.lat ?? 31.8819,
+        schoolLng: school?.lng ?? 77.1496,
+      },
+    ]);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setSingleMsg(
+        `Enrolled ${singleForm.name.trim()} (${singleForm.rollNo.trim()}) into D.El.Ed. Part ${yearNum}.`
+      );
+      setSingleForm((prev) => ({
+        ...prev,
+        rollNo: '',
+        name: '',
+        mobile: '',
+        email: '',
+      }));
+    }
+  };
+
+  const handleDeleteTrainee = async (id: string, name: string) => {
+    const data = await apiDeleteTrainee(id);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setUploadMsg(`Removed trainee "${name}" from portal roster.`);
     }
   };
 
@@ -118,26 +197,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleDownloadSampleCsv = () => {
     const sample = [
       {
-        'Roll No.': 'DE25-109',
-        Name: 'Neha Thakur',
+        'Roll No.': 'DE25-101',
+        Name: 'Ananya Thakur',
         'Batch/Year': '1',
         Gender: 'Female',
-        'Mobile No.': '9816411009',
-        Email: 'neha.thakur@dietkullu.edu.in',
+        'Mobile No.': '9816411001',
+        Email: 'ananya.thakur@dietkullu.edu.in',
+        'Assigned Internship School': 'GPS Jarad (Govt. Primary School)',
+        'School Lat': 31.8861,
+        'School Lng': 77.1438,
+      },
+      {
+        'Roll No.': 'DE24-201',
+        Name: 'Diksha Verma',
+        'Batch/Year': '2',
+        Gender: 'Female',
+        'Mobile No.': '9816522001',
+        Email: 'diksha.verma@dietkullu.edu.in',
         'Assigned Internship School': 'GSSS Bhunter (Govt. Sr. Sec. School)',
         'School Lat': 31.8819,
         'School Lng': 77.1496,
-      },
-      {
-        'Roll No.': 'DE24-209',
-        Name: 'Arjun Dogra',
-        'Batch/Year': '2',
-        Gender: 'Male',
-        'Mobile No.': '9816522009',
-        Email: 'arjun.dogra@dietkullu.edu.in',
-        'Assigned Internship School': 'GSSS Sultanpur, Kullu',
-        'School Lat': 31.9593,
-        'School Lng': 77.1095,
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sample);
@@ -168,6 +247,195 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         t.assignedSchoolName.toLowerCase().includes(q)
     );
   }, [state.trainees, rosterFilter]);
+
+  // Admin Approvals Authority: Leave Approvals & Assignment Submission Approvals
+  const [leaveFilter, setLeaveFilter] = useState<'Pending' | 'ALL' | 'Approved' | 'Rejected'>('Pending');
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+
+  const filteredLeaves = useMemo(
+    () =>
+      state.leaves.filter((l) =>
+        leaveFilter === 'ALL' ? true : l.status === leaveFilter
+      ),
+    [state.leaves, leaveFilter]
+  );
+
+  const handleAdminLeaveDecision = async (
+    id: string,
+    status: 'Approved' | 'Rejected'
+  ) => {
+    setApprovalNotice(null);
+    const data = await apiDecideLeave(
+      id,
+      status,
+      'Principal / Nodal Officer (Admin)'
+    );
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setApprovalNotice(
+        `Leave request ${status.toLowerCase()} by Admin. Attendance register and alert log synchronized.`
+      );
+    }
+  };
+
+  // Pending Assignment Submissions Queue + Admin Course-Wise Approval Matrix
+  const [submissionFilter, setSubmissionFilter] = useState<
+    'Submitted' | 'ALL' | 'Needs Revision' | 'Verified'
+  >('Submitted');
+  const [queueMarks, setQueueMarks] = useState<Record<string, string>>({});
+  const [queueRemarks, setQueueRemarks] = useState<Record<string, string>>({});
+
+  const submissionQueue = useMemo(() => {
+    return state.assignments
+      .filter((a) => {
+        if (submissionFilter === 'ALL') return a.status !== 'Not Submitted';
+        return a.status === submissionFilter;
+      })
+      .map((a) => {
+        const trainee = state.trainees.find((t) => t.id === a.traineeId);
+        const course = state.courses.find((c) => c.code === a.courseCode);
+        return { assignment: a, trainee, course };
+      })
+      .filter((row) => row.trainee && row.course);
+  }, [state.assignments, state.trainees, state.courses, submissionFilter]);
+
+  const handleAdminSubmissionDecision = async (
+    traineeId: string,
+    courseCode: string,
+    nextStatus: AssignmentStatus,
+    existingMarks: number | null,
+    existingRemarks: string,
+    maxMarks: number
+  ) => {
+    const key = `${traineeId}-${courseCode}`;
+    const rawMark = queueMarks[key];
+    const parsedMark =
+      rawMark !== undefined && rawMark.trim() !== ''
+        ? Math.max(0, Math.min(maxMarks, Number(rawMark)))
+        : existingMarks;
+    const remark =
+      queueRemarks[key] !== undefined ? queueRemarks[key] : existingRemarks;
+
+    setApprovalNotice(null);
+    const data = await apiSaveAssignments([
+      {
+        traineeId,
+        courseCode,
+        status: nextStatus,
+        internalMarks: Number.isNaN(parsedMark as number) ? null : parsedMark,
+        remarks:
+          remark ||
+          (nextStatus === 'Verified'
+            ? 'Approved by Principal / Nodal Officer (Admin)'
+            : 'Returned for revision by Admin'),
+        updatedBy: 'Principal / Nodal Officer (Admin)',
+      },
+    ]);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setApprovalNotice(
+        `Course ${courseCode} submission marked "${nextStatus}" by Admin.`
+      );
+    }
+  };
+
+  // Admin Full Assignment Matrix Controls
+  const [matrixYear, setMatrixYear] = useState<1 | 2>(1);
+  const yearCourses = useMemo(
+    () => state.courses.filter((c) => c.year === matrixYear),
+    [state.courses, matrixYear]
+  );
+  const [selectedCourseCode, setSelectedCourseCode] = useState<string>('101');
+
+  useEffect(() => {
+    if (!yearCourses.some((c) => c.code === selectedCourseCode) && yearCourses[0]) {
+      setSelectedCourseCode(yearCourses[0].code);
+    }
+  }, [yearCourses, selectedCourseCode]);
+
+  const activeCourse = useMemo(
+    () => yearCourses.find((c) => c.code === selectedCourseCode) || yearCourses[0],
+    [yearCourses, selectedCourseCode]
+  );
+
+  const matrixTrainees = useMemo(
+    () => state.trainees.filter((t) => t.year === matrixYear),
+    [state.trainees, matrixYear]
+  );
+
+  const [draftAssignments, setDraftAssignments] = useState<
+    Record<string, { status: AssignmentStatus; internalMarks: string; remarks: string }>
+  >({});
+  const [matrixMsg, setMatrixMsg] = useState<string | null>(null);
+  const [savingMatrix, setSavingMatrix] = useState(false);
+
+  useEffect(() => {
+    const nextDraft: Record<
+      string,
+      { status: AssignmentStatus; internalMarks: string; remarks: string }
+    > = {};
+    matrixTrainees.forEach((tr) => {
+      const rec = state.assignments.find(
+        (a) => a.traineeId === tr.id && a.courseCode === selectedCourseCode
+      );
+      nextDraft[tr.id] = {
+        status: rec?.status || 'Not Submitted',
+        internalMarks:
+          rec?.internalMarks !== null && rec?.internalMarks !== undefined
+            ? String(rec.internalMarks)
+            : '',
+        remarks: rec?.remarks || '',
+      };
+    });
+    setDraftAssignments(nextDraft);
+  }, [matrixTrainees, state.assignments, selectedCourseCode]);
+
+  const handleBulkStatusApply = (status: AssignmentStatus) => {
+    setDraftAssignments((prev) => {
+      const copy = { ...prev };
+      matrixTrainees.forEach((tr) => {
+        copy[tr.id] = {
+          ...(copy[tr.id] || { internalMarks: '', remarks: '' }),
+          status,
+        };
+      });
+      return copy;
+    });
+  };
+
+  const handleSaveMatrix = async () => {
+    if (!activeCourse || matrixTrainees.length === 0) return;
+    setSavingMatrix(true);
+    setMatrixMsg(null);
+    const updates = matrixTrainees.map((tr) => {
+      const d = draftAssignments[tr.id] || {
+        status: 'Not Submitted' as AssignmentStatus,
+        internalMarks: '',
+        remarks: '',
+      };
+      const parsedMarks =
+        d.internalMarks.trim() === '' ? null : Number(d.internalMarks);
+      return {
+        traineeId: tr.id,
+        courseCode: activeCourse.code,
+        status: d.status,
+        internalMarks: Number.isNaN(parsedMarks as number) ? null : parsedMarks,
+        remarks: d.remarks,
+        updatedBy: 'Principal / Nodal Officer (Admin)',
+      };
+    });
+
+    const data = await apiSaveAssignments(updates);
+    setSavingMatrix(false);
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setMatrixMsg(
+        `Approved & saved Course ${activeCourse.code} records for ${updates.length} trainees.`
+      );
+    } else {
+      setMatrixMsg(data.error || 'Failed to save assignment approvals.');
+    }
+  };
 
   // Geofence Form State
   const [geoForm, setGeoForm] = useState({
@@ -273,13 +541,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  const pendingLeavesCount = state.leaves.filter((l) => l.status === 'Pending').length;
+  const pendingSubmissionsCount = state.assignments.filter(
+    (a) => a.status === 'Submitted'
+  ).length;
+  const totalPendingApprovals = pendingLeavesCount + pendingSubmissionsCount;
+
   const tabs = [
-    { id: 'analytics', label: 'Analytics & Command' },
-    { id: 'roster', label: 'Roster & CSV Upload' },
-    { id: 'geofences', label: 'Geofences & Internship' },
-    { id: 'calendar', label: '2026 HP Holidays' },
-    { id: 'sms', label: 'SMS Gateway & Outbox' },
-    { id: 'reports', label: 'Google Drive & Reports' },
+    { id: 'analytics', label: 'Analytics & Command', icon: BarChart3 },
+    {
+      id: 'approvals',
+      label: 'Leave & Assignment Approvals',
+      count: totalPendingApprovals,
+      icon: ShieldCheck,
+    },
+    {
+      id: 'roster',
+      label: 'Trainee Roster & Upload',
+      count: state.trainees.length,
+      icon: Users,
+    },
+    { id: 'geofences', label: 'Geofences & Internship', icon: MapPin },
+    { id: 'calendar', label: '2026 HP Holidays', icon: Calendar },
+    { id: 'sms', label: 'SMS Gateway & Outbox', icon: MessageSquare },
+    { id: 'reports', label: 'Drive & Export Reports', icon: FileSpreadsheet },
   ];
 
   const localHolidaysCount = state.holidays.filter(
@@ -287,366 +572,1097 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   ).length;
 
   return (
-    <div className="space-y-6">
-      {/* Sub-navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl overflow-x-auto">
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => onSectionChange(tab.id)}
-            className={`px-4 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-              activeSection === tab.id
-                ? 'bg-[#1B365D] text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {/* TAB 1: ANALYTICS & ADMIN COMMAND */}
-      {activeSection === 'analytics' && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div>
-              <h3 className="text-base font-bold text-[#1B365D]">
-                Principal & Nodal Officer Command Controls
-              </h3>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Execute the automated 10:15 AM absentee SMS alert sweep or reset demo records
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                type="date"
-                value={sweepDate}
-                onChange={(e) => setSweepDate(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
-              />
-              <button
-                type="button"
-                onClick={handleRunAbsenteeSweep}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
-              >
-                <BellRing className="w-3.5 h-3.5" />
-                Run 10:15 AM Absentee SMS Sweep
-              </button>
-              <button
-                type="button"
-                onClick={handleResetDemo}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Demo Data
-              </button>
-            </div>
-          </div>
-
-          {sweepNotice && (
-            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900">
-              {sweepNotice}
-            </div>
-          )}
-
-          <AnalyticsDashboard state={state} />
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Workspace Sidebar Rail (Desktop) & Scrollable Strip (Mobile) */}
+      <aside className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-3 lg:sticky lg:top-6 space-y-3">
+        <div className="px-2 pt-1 pb-2 border-b border-slate-100 hidden lg:block">
+          <p className="text-xs font-semibold text-[#1B365D]">
+            Admin Command Workspace
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Principal & Nodal Officer Controls
+          </p>
         </div>
-      )}
 
-      {/* TAB 2: ROSTER & CSV BULK UPLOAD */}
-      {activeSection === 'roster' && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
-                  <Users className="w-4 h-4" />
-                  Bulk Upload Part I & Part II Trainee Roster (CSV / Excel)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Columns: Roll No., Name, Batch/Year, Gender, Mobile No., Email, Assigned Internship School, School Lat, School Lng
-                </p>
-              </div>
+        <nav className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeSection === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                onClick={handleDownloadSampleCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                onClick={() => onSectionChange(tab.id)}
+                className={`flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#1B365D] text-white'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
-                Download CSV Template
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 p-4 bg-slate-50 border border-dashed border-slate-300 rounded-xl">
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                Select CSV or Excel File
-                <input
-                  type="file"
-                  accept=".csv,.xlsx,.xls"
-                  onChange={handleFileUpload}
-                  className="sr-only"
-                />
-              </label>
-
-              {parsedRoster.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleCommitRoster}
-                  className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                >
-                  Import & Upsert {parsedRoster.length} Trainees
-                </button>
-              )}
-
-              {uploadMsg && (
-                <span className="text-xs font-medium text-slate-700">{uploadMsg}</span>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-2">
-              <input
-                type="text"
-                value={rosterFilter}
-                onChange={(e) => setRosterFilter(e.target.value)}
-                placeholder="Search by Roll No., Trainee Name, or Practicing School..."
-                className="w-full max-w-md rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-              <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
-                {filteredTrainees.length} trainees
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-                    <th className="py-2.5 pr-3">Roll No.</th>
-                    <th className="py-2.5 pr-3">Name</th>
-                    <th className="py-2.5 pr-3">Batch / Yr</th>
-                    <th className="py-2.5 pr-3">Mobile</th>
-                    <th className="py-2.5 pr-3">Assigned Practicing School</th>
-                    <th className="py-2.5">School GPS</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredTrainees.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 pr-3 font-mono font-semibold text-[#1B365D]">
-                        {t.rollNo}
-                      </td>
-                      <td className="py-2.5 pr-3 font-medium text-slate-900">
-                        {t.name}{' '}
-                        <span className="text-[11px] text-slate-500">({t.gender[0]})</span>
-                      </td>
-                      <td className="py-2.5 pr-3 text-slate-600">
-                        Part {t.year} · {t.batch}
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-700">
-                        +91-{t.mobile}
-                      </td>
-                      <td className="py-2.5 pr-3 text-slate-700">
-                        {t.assignedSchoolName}
-                      </td>
-                      <td className="py-2.5 font-mono tabular-nums text-[11px] text-slate-600">
-                        {t.schoolLat.toFixed(4)}, {t.schoolLng.toFixed(4)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: GEOFENCES & INTERNSHIP WINDOWS */}
-      {activeSection === 'geofences' && (
-        <div className="space-y-6">
-          {/* Dynamic Internship Window Switches */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div>
-              <h3 className="text-base font-bold text-[#1B365D]">
-                Dynamic Campus / School Geofence Switching
-              </h3>
-              <p className="text-xs text-slate-500">
-                When an internship window is active, trainees automatically check in at their Assigned Practicing School instead of DIET Kullu (Jarad)
-              </p>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {state.internshipWindows.map((win) => (
-                <div
-                  key={win.year}
-                  className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-4"
-                >
-                  <div>
-                    <p className="text-sm font-bold text-slate-900">{win.title}</p>
-                    <p className="text-xs font-mono text-slate-600 tabular-nums mt-0.5">
-                      {win.startDate} to {win.endDate} · Target {win.targetDays} Days
-                    </p>
-                    <p className="text-[11px] text-slate-600 mt-1">
-                      Current Geofence Target:{' '}
-                      <span className="font-semibold text-[#1B365D]">
-                        {win.active
-                          ? 'Assigned Practicing Schools'
-                          : 'DIET Kullu (Jarad, Bhunter)'}
-                      </span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleInternshipWindow(win.year, !win.active)}
-                    className={`px-3 py-2 rounded-lg text-xs font-semibold shrink-0 cursor-pointer ${
-                      win.active
-                        ? 'bg-emerald-700 text-white'
-                        : 'bg-white border border-slate-300 text-slate-700'
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{tab.label}</span>
+                </span>
+                {typeof tab.count === 'number' && (
+                  <span
+                    className={`font-mono tabular-nums text-[11px] ${
+                      active ? 'text-white/90' : 'text-slate-500'
                     }`}
                   >
-                    {win.active ? 'Internship Active' : 'Activate School GPS'}
-                  </button>
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="hidden lg:block pt-3 border-t border-slate-100 px-2 space-y-1.5 text-[11px] text-slate-600">
+          <div className="flex items-center justify-between">
+            <span>Pending Leaves</span>
+            <span className="font-mono tabular-nums font-semibold text-slate-900">
+              {pendingLeavesCount}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Assignment Submissions</span>
+            <span className="font-mono tabular-nums font-semibold text-slate-900">
+              {pendingSubmissionsCount}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Enrolled Trainees</span>
+            <span className="font-mono tabular-nums font-semibold text-slate-900">
+              {state.trainees.length}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Canvas */}
+      <div className="lg:col-span-9 space-y-6 min-w-0">
+        {/* TAB 1: ANALYTICS & ADMIN COMMAND */}
+        {activeSection === 'analytics' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-[#1B365D]">
+                  Principal & Nodal Officer Command Controls
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Execute the automated 10:15 AM absentee alert sweep, review approvals, or reset records
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  type="date"
+                  value={sweepDate}
+                  onChange={(e) => setSweepDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={handleRunAbsenteeSweep}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  Run 10:15 AM Absentee Sweep
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetDemo}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset Portal Data
+                </button>
+              </div>
+            </div>
+
+            {state.trainees.length === 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <p className="text-sm font-bold text-[#1B365D]">
+                    No Trainees Enrolled Yet
+                  </p>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Start by adding individual D.El.Ed. trainees or uploading your Part I & Part II batch CSV/Excel roster.
+                  </p>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => onSectionChange('roster')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  Enroll Trainees
+                </button>
+              </div>
+            )}
+
+            {totalPendingApprovals > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <p className="text-xs text-slate-700">
+                  <span className="font-semibold text-[#1B365D]">
+                    Action Required:
+                  </span>{' '}
+                  {pendingLeavesCount} pending leave requests and {pendingSubmissionsCount} submitted assignments awaiting Admin approval.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onSectionChange('approvals')}
+                  className="px-3.5 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Review Approvals
+                </button>
+              </div>
+            )}
+
+            {sweepNotice && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900">
+                {sweepNotice}
+              </div>
+            )}
+
+            <AnalyticsDashboard state={state} />
+          </div>
+        )}
+
+        {/* TAB 2: ADMIN APPROVALS AUTHORITY (LEAVES + ASSIGNMENT SUBMISSIONS) */}
+        {activeSection === 'approvals' && (
+          <div className="space-y-6">
+            {approvalNotice && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>{approvalNotice}</span>
+              </div>
+            )}
+
+            {/* Leave Approval Queue */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-[#1B365D]">
+                    Admin Leave Approval Authority
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Approve or reject Full-Day and Half-Day trainee leave requests with automatic attendance & alert updates
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg self-start sm:self-auto">
+                  {(['Pending', 'ALL', 'Approved', 'Rejected'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setLeaveFilter(f)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
+                        leaveFilter === f
+                          ? 'bg-[#1B365D] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {f === 'ALL' ? 'All' : f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredLeaves.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center border-t border-slate-100">
+                  No leave applications in this filter. Trainee leave requests submitted from the Trainee Portal appear here for Admin approval.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 border-t border-slate-100">
+                  {filteredLeaves.map((lv) => (
+                    <div
+                      key={lv.id}
+                      className="py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-[#1B365D]">
+                            {lv.rollNo}
+                          </span>
+                          <span className="font-semibold text-slate-900">
+                            {lv.traineeName}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-slate-600">Part {lv.year}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-semibold text-slate-800">
+                            {lv.leaveCategory} {lv.leaveType}
+                          </span>
+                        </div>
+                        <p className="text-xs font-mono text-slate-600 tabular-nums">
+                          {lv.startDate}
+                          {lv.endDate !== lv.startDate ? ` to ${lv.endDate}` : ''}
+                          {lv.halfDaySession ? ` · ${lv.halfDaySession}` : ''}
+                        </p>
+                        <p className="text-xs text-slate-700">{lv.reason}</p>
+                        {lv.attachmentName && (
+                          <p className="text-[11px] text-slate-500">
+                            Document: {lv.attachmentName}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {lv.status === 'Pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminLeaveDecision(lv.id, 'Approved')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              Approve Leave
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminLeaveDecision(lv.id, 'Rejected')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-300 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 whitespace-nowrap cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              Reject
+                            </button>
+                          </>
+                        ) : (
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={`text-xs font-semibold ${
+                                lv.status === 'Approved'
+                                  ? 'text-emerald-700'
+                                  : 'text-red-700'
+                              }`}
+                            >
+                              {lv.status} ({lv.reviewedBy})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAdminLeaveDecision(
+                                  lv.id,
+                                  lv.status === 'Approved' ? 'Rejected' : 'Approved'
+                                )
+                              }
+                              className="text-xs font-medium text-[#1B365D] hover:underline whitespace-nowrap cursor-pointer"
+                            >
+                              Override
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Assignment Submission Approval Queue */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <ClipboardCheck className="w-4 h-4" />
+                    Assignment Submission Approval Queue
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Verify trainee assignment submissions, award internal marks, or return for revision
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg self-start sm:self-auto">
+                  {(
+                    [
+                      { id: 'Submitted', label: 'Awaiting Approval' },
+                      { id: 'Needs Revision', label: 'Needs Revision' },
+                      { id: 'Verified', label: 'Approved' },
+                      { id: 'ALL', label: 'All' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSubmissionFilter(opt.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap cursor-pointer ${
+                        submissionFilter === opt.id
+                          ? 'bg-[#1B365D] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {submissionQueue.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center border-t border-slate-100">
+                  No assignment submissions matching this status. Trainees can submit course assignments from the Trainee Portal or Admin can update records in the matrix below.
+                </p>
+              ) : (
+                <div className="overflow-x-auto border-t border-slate-100 pt-2">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2.5 pr-3">Trainee</th>
+                        <th className="py-2.5 pr-3">Course</th>
+                        <th className="py-2.5 pr-3">Current Status</th>
+                        <th className="py-2.5 pr-3">Marks</th>
+                        <th className="py-2.5 pr-3">Remarks / Submission Note</th>
+                        <th className="py-2.5 text-right">Admin Decision</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {submissionQueue.map(({ assignment, trainee, course }) => {
+                        if (!trainee || !course) return null;
+                        const key = `${trainee.id}-${course.code}`;
+                        const markVal =
+                          queueMarks[key] !== undefined
+                            ? queueMarks[key]
+                            : assignment.internalMarks !== null
+                            ? String(assignment.internalMarks)
+                            : '';
+                        const remVal =
+                          queueRemarks[key] !== undefined
+                            ? queueRemarks[key]
+                            : assignment.remarks;
+
+                        return (
+                          <tr key={assignment.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 pr-3">
+                              <span className="font-mono font-semibold text-[#1B365D] block">
+                                {trainee.rollNo}
+                              </span>
+                              <span className="font-medium text-slate-900">
+                                {trainee.name}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-700">
+                              <span className="font-mono font-semibold mr-1">
+                                {course.code}
+                              </span>
+                              {course.title}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span
+                                className={`font-semibold ${
+                                  assignment.status === 'Verified'
+                                    ? 'text-emerald-700'
+                                    : assignment.status === 'Submitted'
+                                    ? 'text-sky-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                {assignment.status}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div className="flex items-center gap-1 font-mono tabular-nums">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={course.intMax}
+                                  value={markVal}
+                                  onChange={(e) =>
+                                    setQueueMarks((prev) => ({
+                                      ...prev,
+                                      [key]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="—"
+                                  className="w-16 rounded-lg border border-slate-300 px-2 py-1 text-xs"
+                                />
+                                <span className="text-slate-500">/{course.intMax}</span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <input
+                                type="text"
+                                value={remVal}
+                                onChange={(e) =>
+                                  setQueueRemarks((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Evaluation remarks..."
+                                className="w-full min-w-[180px] rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+                              />
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAdminSubmissionDecision(
+                                      trainee.id,
+                                      course.code,
+                                      'Verified',
+                                      assignment.internalMarks,
+                                      assignment.remarks,
+                                      course.intMax
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" />
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAdminSubmissionDecision(
+                                      trainee.id,
+                                      course.code,
+                                      'Needs Revision',
+                                      assignment.internalMarks,
+                                      assignment.remarks,
+                                      course.intMax
+                                    )
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-800 text-xs font-semibold hover:bg-amber-50 whitespace-nowrap cursor-pointer"
+                                >
+                                  Revision
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Full Course-Wise Assignment Approval Matrix */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D]">
+                    Course-Wise Assignment Approval & Internal Marks Matrix
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Bulk-approve submissions and record official SCERT Solan internal assessment marks
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={savingMatrix || matrixTrainees.length === 0}
+                  onClick={handleSaveMatrix}
+                  className="px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 self-start lg:self-auto whitespace-nowrap cursor-pointer"
+                >
+                  {savingMatrix ? 'Saving...' : 'Save Approved Matrix'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-slate-100">
+                <label className="md:col-span-3 text-xs font-medium text-slate-700">
+                  D.El.Ed. Year
+                  <select
+                    value={matrixYear}
+                    onChange={(e) => setMatrixYear(Number(e.target.value) as 1 | 2)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+                  >
+                    <option value={1}>Part One (1st Year: 101–112)</option>
+                    <option value={2}>Part Two (2nd Year: 201–211)</option>
+                  </select>
+                </label>
+
+                <label className="md:col-span-5 text-xs font-medium text-slate-700">
+                  SCERT Course Code & Title
+                  <select
+                    value={selectedCourseCode}
+                    onChange={(e) => setSelectedCourseCode(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
+                  >
+                    {yearCourses.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code}: {c.title} (Int Max: {c.intMax})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="md:col-span-4 space-y-1">
+                  <span className="text-xs font-medium text-slate-700 block">
+                    Bulk Action
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        'Verified',
+                        'Submitted',
+                        'Needs Revision',
+                        'Not Submitted',
+                      ] as AssignmentStatus[]
+                    ).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={matrixTrainees.length === 0}
+                        onClick={() => handleBulkStatusApply(st)}
+                        className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        All {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {matrixMsg && (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900">
+                  {matrixMsg}
+                </div>
+              )}
+
+              {matrixTrainees.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center border-t border-slate-100">
+                  No D.El.Ed. Part {matrixYear} trainees enrolled yet. Enroll trainees in the Roster tab to approve course assignments.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2.5 pr-3">Roll No.</th>
+                        <th className="py-2.5 pr-3">Trainee Name</th>
+                        <th className="py-2.5 pr-3">Approval Status</th>
+                        <th className="py-2.5 pr-3">
+                          Internal Marks (Max {activeCourse?.intMax ?? 30})
+                        </th>
+                        <th className="py-2.5">Admin Remarks</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {matrixTrainees.map((tr) => {
+                        const row = draftAssignments[tr.id] || {
+                          status: 'Not Submitted' as AssignmentStatus,
+                          internalMarks: '',
+                          remarks: '',
+                        };
+                        return (
+                          <tr key={tr.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 pr-3 font-mono font-semibold text-[#1B365D]">
+                              {tr.rollNo}
+                            </td>
+                            <td className="py-2.5 pr-3 font-medium text-slate-900">
+                              {tr.name}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <select
+                                value={row.status}
+                                onChange={(e) =>
+                                  setDraftAssignments((prev) => ({
+                                    ...prev,
+                                    [tr.id]: {
+                                      ...row,
+                                      status: e.target.value as AssignmentStatus,
+                                    },
+                                  }))
+                                }
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium"
+                              >
+                                <option value="Not Submitted">Not Submitted</option>
+                                <option value="Submitted">Submitted</option>
+                                <option value="Needs Revision">Needs Revision</option>
+                                <option value="Verified">Verified (Approved)</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <input
+                                type="number"
+                                min={0}
+                                max={activeCourse?.intMax ?? 100}
+                                value={row.internalMarks}
+                                placeholder="—"
+                                onChange={(e) =>
+                                  setDraftAssignments((prev) => ({
+                                    ...prev,
+                                    [tr.id]: { ...row, internalMarks: e.target.value },
+                                  }))
+                                }
+                                className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                              />
+                            </td>
+                            <td className="py-2.5">
+                              <input
+                                type="text"
+                                value={row.remarks}
+                                placeholder="Evaluation note..."
+                                onChange={(e) =>
+                                  setDraftAssignments((prev) => ({
+                                    ...prev,
+                                    [tr.id]: { ...row, remarks: e.target.value },
+                                  }))
+                                }
+                                className="w-full min-w-[200px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
+        )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* TAB 3: ROSTER, SINGLE ENROLLMENT & CSV BULK UPLOAD */}
+        {activeSection === 'roster' && (
+          <div className="space-y-6">
+            {/* Single Trainee Enrollment Form */}
             <form
-              onSubmit={handleSaveGeofence}
-              className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+              onSubmit={handleAddSingleTrainee}
+              className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
             >
-              <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
-                <MapPin className="w-4 h-4" />
-                {geoForm.id ? 'Edit Geofence Location' : 'Add Partner Practicing School'}
-              </h3>
-              <label className="block text-xs font-medium text-slate-700">
-                Campus / School Name
-                <input
-                  required
-                  type="text"
-                  value={geoForm.name}
-                  onChange={(e) => setGeoForm({ ...geoForm, name: e.target.value })}
-                  placeholder="e.g. GSSS Naggar, Kullu"
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </label>
-              <div className="grid grid-cols-2 gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                  <UserPlus className="w-4 h-4" />
+                  Enroll Trainee (Individual Registration)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Register a D.El.Ed. Part I or Part II trainee directly into the institutional roster
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <label className="text-xs font-medium text-slate-700">
-                  School Code
+                  Roll No.
                   <input
+                    required
                     type="text"
-                    value={geoForm.code}
-                    onChange={(e) => setGeoForm({ ...geoForm, code: e.target.value })}
-                    placeholder="KLU-NGR-07"
+                    value={singleForm.rollNo}
+                    onChange={(e) =>
+                      setSingleForm({ ...singleForm, rollNo: e.target.value })
+                    }
+                    placeholder="e.g. DE25-101"
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
                   />
                 </label>
                 <label className="text-xs font-medium text-slate-700">
-                  Education Block
+                  Full Name
                   <input
+                    required
                     type="text"
-                    value={geoForm.block}
-                    onChange={(e) => setGeoForm({ ...geoForm, block: e.target.value })}
+                    value={singleForm.name}
+                    onChange={(e) =>
+                      setSingleForm({ ...singleForm, name: e.target.value })
+                    }
+                    placeholder="Trainee full name"
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                   />
                 </label>
-              </div>
-              <div className="grid grid-cols-3 gap-3">
                 <label className="text-xs font-medium text-slate-700">
-                  Latitude
-                  <input
-                    required
-                    type="number"
-                    step="0.00001"
-                    value={geoForm.lat}
-                    onChange={(e) => setGeoForm({ ...geoForm, lat: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
-                  />
-                </label>
-                <label className="text-xs font-medium text-slate-700">
-                  Longitude
-                  <input
-                    required
-                    type="number"
-                    step="0.00001"
-                    value={geoForm.lng}
-                    onChange={(e) => setGeoForm({ ...geoForm, lng: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
-                  />
-                </label>
-                <label className="text-xs font-medium text-slate-700">
-                  Radius (m)
-                  <input
-                    required
-                    type="number"
-                    min={50}
-                    max={1000}
-                    value={geoForm.radiusMeters}
+                  D.El.Ed. Year
+                  <select
+                    value={singleForm.year}
                     onChange={(e) =>
-                      setGeoForm({ ...geoForm, radiusMeters: e.target.value })
+                      setSingleForm({
+                        ...singleForm,
+                        year: e.target.value as '1' | '2',
+                      })
                     }
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="1">Part I (1st Year · 2025-27)</option>
+                    <option value="2">Part II (2nd Year · 2024-26)</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Gender
+                  <select
+                    value={singleForm.gender}
+                    onChange={(e) =>
+                      setSingleForm({
+                        ...singleForm,
+                        gender: e.target.value as 'Female' | 'Male',
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="Female">Female</option>
+                    <option value="Male">Male</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Mobile No.
+                  <input
+                    type="tel"
+                    value={singleForm.mobile}
+                    onChange={(e) =>
+                      setSingleForm({ ...singleForm, mobile: e.target.value })
+                    }
+                    placeholder="10-digit mobile"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
                   />
                 </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Email (Optional)
+                  <input
+                    type="email"
+                    value={singleForm.email}
+                    onChange={(e) =>
+                      setSingleForm({ ...singleForm, email: e.target.value })
+                    }
+                    placeholder="name@dietkullu.edu.in"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700 sm:col-span-2">
+                  Assigned Practicing School
+                  <select
+                    value={singleForm.assignedSchoolId}
+                    onChange={(e) =>
+                      setSingleForm({
+                        ...singleForm,
+                        assignedSchoolId: e.target.value,
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    {practicingSchools.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
-              <button
-                type="submit"
-                className="w-full py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
-              >
-                Save Geofence Zone
-              </button>
-              {geoMsg && <p className="text-xs text-emerald-700 font-medium">{geoMsg}</p>}
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Trainee to Roster
+                </button>
+                {singleMsg && (
+                  <span className="text-xs font-medium text-emerald-700">
+                    {singleMsg}
+                  </span>
+                )}
+              </div>
             </form>
 
-            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <h3 className="text-base font-bold text-slate-900">
-                Configured Geofence Zones ({state.geofences.length})
-              </h3>
-              <div className="divide-y divide-slate-100">
-                {state.geofences.map((g) => (
+            {/* Bulk CSV/Excel Upload & Trainee Directory */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <Users className="w-4 h-4" />
+                    Bulk Upload & Enrolled Trainee Directory
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Upload CSV/Excel columns: Roll No., Name, Batch/Year, Gender, Mobile No., Email, Assigned Internship School, School Lat, School Lng
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download CSV Template
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 py-3 border-y border-slate-100">
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  Select CSV or Excel File
+                  <input
+                    type="file"
+                    accept=".csv,.xlsx,.xls"
+                    onChange={handleFileUpload}
+                    className="sr-only"
+                  />
+                </label>
+
+                {parsedRoster.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCommitRoster}
+                    className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    Import & Upsert {parsedRoster.length} Trainees
+                  </button>
+                )}
+
+                {uploadMsg && (
+                  <span className="text-xs font-medium text-slate-700">{uploadMsg}</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <input
+                  type="text"
+                  value={rosterFilter}
+                  onChange={(e) => setRosterFilter(e.target.value)}
+                  placeholder="Search by Roll No., Trainee Name, or Practicing School..."
+                  className="w-full max-w-md rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+                <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
+                  {filteredTrainees.length} trainees
+                </span>
+              </div>
+
+              {filteredTrainees.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  {state.trainees.length === 0
+                    ? 'No trainees enrolled yet. Use the form above or upload a CSV/Excel roster to add your batch.'
+                    : 'No trainees match your search filter.'}
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2.5 pr-3">Roll No.</th>
+                        <th className="py-2.5 pr-3">Name</th>
+                        <th className="py-2.5 pr-3">Batch / Yr</th>
+                        <th className="py-2.5 pr-3">Mobile</th>
+                        <th className="py-2.5 pr-3">Assigned Practicing School</th>
+                        <th className="py-2.5 pr-3">School GPS</th>
+                        <th className="py-2.5 text-right">Remove</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {filteredTrainees.map((t) => (
+                        <tr key={t.id} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 pr-3 font-mono font-semibold text-[#1B365D]">
+                            {t.rollNo}
+                          </td>
+                          <td className="py-2.5 pr-3 font-medium text-slate-900">
+                            {t.name}{' '}
+                            <span className="text-[11px] text-slate-500">
+                              ({t.gender[0]})
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-3 text-slate-600">
+                            Part {t.year} · {t.batch}
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-700">
+                            +91-{t.mobile}
+                          </td>
+                          <td className="py-2.5 pr-3 text-slate-700">
+                            {t.assignedSchoolName}
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono tabular-nums text-[11px] text-slate-600">
+                            {t.schoolLat.toFixed(4)}, {t.schoolLng.toFixed(4)}
+                          </td>
+                          <td className="py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTrainee(t.id, t.name)}
+                              title="Remove trainee"
+                              className="text-red-600 hover:text-red-800 inline-flex items-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: GEOFENCES & INTERNSHIP WINDOWS */}
+        {activeSection === 'geofences' && (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div>
+                <h3 className="text-base font-bold text-[#1B365D]">
+                  Dynamic Campus / School Geofence Switching
+                </h3>
+                <p className="text-xs text-slate-500">
+                  When an internship window is active, trainees automatically check in at their Assigned Practicing School instead of DIET Kullu (Jarad)
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {state.internshipWindows.map((win) => (
                   <div
-                    key={g.id}
-                    className="py-3 flex items-center justify-between gap-3 text-xs"
+                    key={win.year}
+                    className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-4"
                   >
                     <div>
-                      <p className="font-semibold text-slate-900">
-                        {g.name}{' '}
-                        <span className="font-mono text-[11px] text-slate-500">
-                          ({g.code})
-                        </span>
+                      <p className="text-sm font-bold text-slate-900">{win.title}</p>
+                      <p className="text-xs font-mono text-slate-600 tabular-nums mt-0.5">
+                        {win.startDate} to {win.endDate} · Target {win.targetDays} Days
                       </p>
-                      <p className="font-mono text-[11px] text-slate-600 tabular-nums mt-0.5">
-                        {g.lat.toFixed(5)}, {g.lng.toFixed(5)} · Radius: {g.radiusMeters}m · Block: {g.block}
+                      <p className="text-[11px] text-slate-600 mt-1">
+                        Current Geofence Target:{' '}
+                        <span className="font-semibold text-[#1B365D]">
+                          {win.active
+                            ? 'Assigned Practicing Schools'
+                            : 'DIET Kullu (Jarad, Bhunter)'}
+                        </span>
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        setGeoForm({
-                          id: g.id,
-                          name: g.name,
-                          code: g.code,
-                          block: g.block,
-                          lat: String(g.lat),
-                          lng: String(g.lng),
-                          radiusMeters: String(g.radiusMeters),
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                      onClick={() => handleToggleInternshipWindow(win.year, !win.active)}
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold shrink-0 cursor-pointer ${
+                        win.active
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-white border border-slate-300 text-slate-700'
+                      }`}
                     >
-                      Edit
+                      {win.active ? 'Internship Active' : 'Activate School GPS'}
                     </button>
                   </div>
                 ))}
               </div>
             </div>
-          </div>
-        </div>
-      )}
 
-      {/* TAB 4: OFFICIAL 2026 HP HOLIDAY CALENDAR */}
-      {activeSection === 'calendar' && (
-        <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <form
+                onSubmit={handleSaveGeofence}
+                className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+              >
+                <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                  <MapPin className="w-4 h-4" />
+                  {geoForm.id ? 'Edit Geofence Location' : 'Add Partner Practicing School'}
+                </h3>
+                <label className="block text-xs font-medium text-slate-700">
+                  Campus / School Name
+                  <input
+                    required
+                    type="text"
+                    value={geoForm.name}
+                    onChange={(e) => setGeoForm({ ...geoForm, name: e.target.value })}
+                    placeholder="e.g. GSSS Naggar, Kullu"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    School Code
+                    <input
+                      type="text"
+                      value={geoForm.code}
+                      onChange={(e) => setGeoForm({ ...geoForm, code: e.target.value })}
+                      placeholder="KLU-NGR-07"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Education Block
+                    <input
+                      type="text"
+                      value={geoForm.block}
+                      onChange={(e) => setGeoForm({ ...geoForm, block: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    Latitude
+                    <input
+                      required
+                      type="number"
+                      step="0.00001"
+                      value={geoForm.lat}
+                      onChange={(e) => setGeoForm({ ...geoForm, lat: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Longitude
+                    <input
+                      required
+                      type="number"
+                      step="0.00001"
+                      value={geoForm.lng}
+                      onChange={(e) => setGeoForm({ ...geoForm, lng: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-slate-700">
+                    Radius (m)
+                    <input
+                      required
+                      type="number"
+                      min={50}
+                      max={1000}
+                      value={geoForm.radiusMeters}
+                      onChange={(e) =>
+                        setGeoForm({ ...geoForm, radiusMeters: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums"
+                    />
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                >
+                  Save Geofence Zone
+                </button>
+                {geoMsg && <p className="text-xs text-emerald-700 font-medium">{geoMsg}</p>}
+              </form>
+
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <h3 className="text-base font-bold text-slate-900">
+                  Configured Geofence Zones ({state.geofences.length})
+                </h3>
+                <div className="divide-y divide-slate-100">
+                  {state.geofences.map((g) => (
+                    <div
+                      key={g.id}
+                      className="py-3 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          {g.name}{' '}
+                          <span className="font-mono text-[11px] text-slate-500">
+                            ({g.code})
+                          </span>
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-600 tabular-nums mt-0.5">
+                          {g.lat.toFixed(5)}, {g.lng.toFixed(5)} · Radius: {g.radiusMeters}m · Block: {g.block}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGeoForm({
+                            id: g.id,
+                            name: g.name,
+                            code: g.code,
+                            block: g.block,
+                            lat: String(g.lat),
+                            lng: String(g.lng),
+                            radiusMeters: String(g.radiusMeters),
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: OFFICIAL 2026 HP HOLIDAY CALENDAR */}
+        {activeSection === 'calendar' && (
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
@@ -662,7 +1678,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="flex flex-wrap gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
                 {(
                   [
-                    { id: 'ALL', label: 'All (40)' },
+                    { id: 'ALL', label: `All (${state.holidays.length})` },
                     { id: 'GAZETTED', label: 'Gazetted (24)' },
                     { id: 'FEMALE_GAZETTED', label: 'Female Annexure-II (3)' },
                     { id: 'RESTRICTED', label: 'Restricted (12)' },
@@ -685,10 +1701,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </div>
 
-            {/* Add Local / Restricted Holiday Form */}
             <form
               onSubmit={handleAddHoliday}
-              className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl items-end"
+              className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 items-end"
             >
               <label className="text-xs font-medium text-slate-700">
                 Date (2026)
@@ -800,156 +1815,159 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </table>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* TAB 5: SMS GATEWAY & OUTBOX LOG */}
-      {activeSection === 'sms' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
-                <MessageSquare className="w-4 h-4" />
-                SMS Gateway Configuration
-              </h3>
-              <button
-                type="button"
-                onClick={handleSendTestSms}
-                className="px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
-              >
-                Send Test SMS
-              </button>
-            </div>
-
-            <label className="block text-xs font-medium text-slate-700">
-              Configured Gateway Provider
-              <select
-                value={state.smsConfig.provider}
-                onChange={(e) =>
-                  handleSaveSmsConfig({
-                    provider: e.target.value as PortalState['smsConfig']['provider'],
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
-              >
-                <option value="FREE_WHATSAPP_PORTAL">
-                  Free Built-In Portal Log + WhatsApp Direct (₹0 Cost)
-                </option>
-                <option value="NIC_HP_SMS">NIC Himachal Pradesh SMS Gateway</option>
-                <option value="MSG91">MSG91 Transactional DLT API</option>
-                <option value="TWILIO">Twilio Programmable SMS</option>
-              </select>
-            </label>
-
-            <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs font-medium text-slate-700">
-                DLT Sender ID
-                <input
-                  type="text"
-                  value={state.smsConfig.senderId}
-                  onChange={(e) =>
-                    handleSaveSmsConfig({ senderId: e.target.value })
-                  }
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
-                />
-              </label>
-              <label className="text-xs font-medium text-slate-700">
-                API Endpoint
-                <input
-                  type="text"
-                  value={state.smsConfig.apiEndpoint}
-                  onChange={(e) =>
-                    handleSaveSmsConfig({ apiEndpoint: e.target.value })
-                  }
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
-                />
-              </label>
-            </div>
-
-            <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
-              <p className="font-semibold text-slate-800">Automated Trigger Rules</p>
-              {[
-                { key: 'autoCheckIn', label: 'Morning Check-In Confirmation SMS' },
-                { key: 'autoCheckOut', label: 'Evening Check-Out Confirmation SMS' },
-                { key: 'autoAbsentee1015', label: '10:15 AM Missed Check-In Absentee Alert' },
-                { key: 'autoLeaveUpdates', label: 'Leave Approval / Rejection SMS' },
-              ].map((item) => {
-                const k = item.key as keyof PortalState['smsConfig'];
-                return (
-                  <label
-                    key={item.key}
-                    className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer"
-                  >
-                    <span className="text-slate-800">{item.label}</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(state.smsConfig[k])}
-                      onChange={(e) =>
-                        handleSaveSmsConfig({ [k]: e.target.checked })
-                      }
-                    />
-                  </label>
-                );
-              })}
-            </div>
-
-            {smsMsg && (
-              <p className="text-xs font-medium text-emerald-700">{smsMsg}</p>
-            )}
-          </div>
-
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                Alert Outbox & Free WhatsApp Dispatch Log
-              </h3>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">
-                {state.smsLogs.length} messages
-              </span>
-            </div>
-
-            <div className="space-y-2.5 max-h-[520px] overflow-y-auto">
-              {state.smsLogs.map((sms) => (
-                <div
-                  key={sms.id}
-                  className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5"
+        {/* TAB 6: SMS GATEWAY & OUTBOX LOG */}
+        {activeSection === 'sms' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4" />
+                  Alert Gateway Configuration
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleSendTestSms}
+                  className="px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-[#1B365D]">
-                      {sms.recipientName} (+91-{sms.mobile})
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                      {sms.timestamp}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-800">{sms.message}</p>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <p className="text-[11px] text-slate-500 font-mono">
-                      Trigger: {sms.trigger} · Provider: {sms.provider} ·{' '}
-                      <span className="text-emerald-700 font-semibold">
-                        {sms.deliveryStatus}
-                      </span>
-                    </p>
-                    <a
-                      href={`https://wa.me/91${sms.mobile.replace(/\D/g, '')}?text=${encodeURIComponent(sms.message)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                  Send Test Alert
+                </button>
+              </div>
+
+              <label className="block text-xs font-medium text-slate-700">
+                Configured Gateway Provider
+                <select
+                  value={state.smsConfig.provider}
+                  onChange={(e) =>
+                    handleSaveSmsConfig({
+                      provider: e.target.value as PortalState['smsConfig']['provider'],
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="FREE_WHATSAPP_PORTAL">
+                    Free Built-In Portal Log + WhatsApp Direct (₹0 Cost)
+                  </option>
+                  <option value="NIC_HP_SMS">NIC Himachal Pradesh SMS Gateway</option>
+                  <option value="MSG91">MSG91 Transactional DLT API</option>
+                  <option value="TWILIO">Twilio Programmable SMS</option>
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="text-xs font-medium text-slate-700">
+                  DLT Sender ID
+                  <input
+                    type="text"
+                    value={state.smsConfig.senderId}
+                    onChange={(e) =>
+                      handleSaveSmsConfig({ senderId: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  API Endpoint
+                  <input
+                    type="text"
+                    value={state.smsConfig.apiEndpoint}
+                    onChange={(e) =>
+                      handleSaveSmsConfig({ apiEndpoint: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                <p className="font-semibold text-slate-800">Automated Trigger Rules</p>
+                {[
+                  { key: 'autoCheckIn', label: 'Morning Check-In Confirmation Alert' },
+                  { key: 'autoCheckOut', label: 'Evening Check-Out Confirmation Alert' },
+                  { key: 'autoAbsentee1015', label: '10:15 AM Missed Check-In Absentee Alert' },
+                  { key: 'autoLeaveUpdates', label: 'Leave Approval / Rejection Alert' },
+                ].map((item) => {
+                  const k = item.key as keyof PortalState['smsConfig'];
+                  return (
+                    <label
+                      key={item.key}
+                      className="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer"
                     >
-                      Send Free via WhatsApp
-                    </a>
-                  </div>
+                      <span className="text-slate-800">{item.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(state.smsConfig[k])}
+                        onChange={(e) =>
+                          handleSaveSmsConfig({ [k]: e.target.checked })
+                        }
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+
+              {smsMsg && (
+                <p className="text-xs font-medium text-emerald-700">{smsMsg}</p>
+              )}
+            </div>
+
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900">
+                  Alert Outbox & Free WhatsApp Dispatch Log
+                </h3>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                  {state.smsLogs.length} messages
+                </span>
+              </div>
+
+              {state.smsLogs.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  No alerts dispatched yet. Attendance check-ins, leave decisions, or manual test alerts will appear here.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+                  {state.smsLogs.map((sms) => (
+                    <div key={sms.id} className="py-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#1B365D]">
+                          {sms.recipientName} (+91-{sms.mobile})
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {sms.timestamp}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-800">{sms.message}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <p className="text-[11px] text-slate-500 font-mono">
+                          Trigger: {sms.trigger} · Provider: {sms.provider} ·{' '}
+                          <span className="text-emerald-700 font-semibold">
+                            {sms.deliveryStatus}
+                          </span>
+                        </p>
+                        <a
+                          href={`https://wa.me/91${sms.mobile.replace(/\D/g, '')}?text=${encodeURIComponent(sms.message)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                        >
+                          Send Free via WhatsApp
+                        </a>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* TAB 6: REPORT EXPORT & GOOGLE DRIVE SYNC MODULE */}
-      {activeSection === 'reports' && (
-        <ReportExportModule state={state} onRefreshState={onRefreshState} />
-      )}
+        {/* TAB 7: REPORT EXPORT & GOOGLE DRIVE SYNC MODULE */}
+        {activeSection === 'reports' && (
+          <ReportExportModule state={state} onRefreshState={onRefreshState} />
+        )}
+      </div>
     </div>
   );
 };

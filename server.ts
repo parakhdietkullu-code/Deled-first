@@ -546,6 +546,23 @@ async function startServer() {
     res.json({ ok: true, added, updated, state });
   });
 
+  app.delete('/api/trainees/:id', (req, res) => {
+    const { id } = req.params;
+    const exists = state.trainees.some((t) => t.id === id);
+    if (!exists) {
+      res.status(404).json({ ok: false, error: 'Trainee not found.' });
+      return;
+    }
+    state.trainees = state.trainees.filter((t) => t.id !== id);
+    state.assignments = state.assignments.filter((a) => a.traineeId !== id);
+    state.attendance = state.attendance.filter((a) => a.traineeId !== id);
+    state.leaves = state.leaves.filter((l) => l.traineeId !== id);
+    state.internshipLogs = state.internshipLogs.filter((l) => l.traineeId !== id);
+    state.breachLogs = state.breachLogs.filter((b) => b.traineeId !== id);
+    saveState(state);
+    res.json({ ok: true, state });
+  });
+
   app.post('/api/geofences', (req, res) => {
     const loc = req.body as Partial<GeofenceLocation>;
     if (

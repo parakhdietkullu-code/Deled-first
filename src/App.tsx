@@ -19,7 +19,7 @@ export default function App() {
   const [state, setState] = useState<PortalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [role, setRole] = useState<UserRole>('TRAINEE_PART_1');
+  const [role, setRole] = useState<UserRole>('ADMIN');
 
   // Per-role sub-section state so top-bar nav links route cleanly
   const [showHelpTab, setShowHelpTab] = useState(false);
@@ -36,6 +36,10 @@ export default function App() {
       .then((data) => {
         if (active) {
           setState(data);
+          if (data.trainees.length === 0) {
+            setRole('ADMIN');
+            setAdminSection('roster');
+          }
           setLoading(false);
         }
       })
@@ -66,7 +70,7 @@ export default function App() {
       else if (role === 'FACULTY') setFacultySection('overview');
       else setTraineeSection('checkin');
     } else if (target === 'academics') {
-      if (role === 'ADMIN') setAdminSection('reports');
+      if (role === 'ADMIN') setAdminSection('approvals');
       else if (role === 'FACULTY') setFacultySection('assignments');
       else setTraineeSection('assignments');
     } else if (target === 'calendar') {
@@ -76,12 +80,18 @@ export default function App() {
     }
   };
 
-  return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
+  const pendingLeavesCount = state
+    ? state.leaves.filter((l) => l.status === 'Pending').length
+    : 0;
+  const pendingAssignmentsCount = state
+    ? state.assignments.filter((a) => a.status === 'Submitted').length
+    : 0;
 
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F4F6F9] text-slate-900">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -92,7 +102,7 @@ export default function App() {
           </button>
 
           {/* Zone 2: Concise Single-Line Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
             <button
               type="button"
               onClick={() => navigateQuick('attendance')}
@@ -141,8 +151,8 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Institutional Hero Banner + Role Switcher Toolbar */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Institutional Masthead & Role Switcher */}
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
             <div className="lg:col-span-8 p-5 sm:p-6 flex flex-col justify-between gap-5">
@@ -161,7 +171,7 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="space-y-1 min-w-0">
+                <div className="space-y-1.5 min-w-0">
                   <p className="text-xs font-medium text-slate-500">
                     District Institute of Education and Training (DIET) Kullu · Jarad, Tehsil Bhunter, H.P.
                   </p>
@@ -174,8 +184,8 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Role Switcher Toolbar */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-100">
+              {/* Role Switcher + Pending Queue Summary */}
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-4 border-t border-slate-100">
                 <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
                   {(
                     [
@@ -192,9 +202,9 @@ export default function App() {
                         key={item.id}
                         type="button"
                         onClick={() => handleRoleSwitch(item.id)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           active
-                            ? 'bg-[#1B365D] text-white shadow-sm'
+                            ? 'bg-[#1B365D] text-white'
                             : 'text-slate-700 hover:text-slate-900 hover:bg-white/70'
                         }`}
                       >
@@ -205,22 +215,29 @@ export default function App() {
                   })}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowHelpTab((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    showHelpTab
-                      ? 'bg-[#1B365D] text-white border-[#1B365D]'
-                      : 'bg-white text-[#1B365D] border-slate-300 hover:bg-slate-50'
-                  }`}
-                >
-                  <HelpCircle className="w-3.5 h-3.5" />
-                  {showHelpTab ? 'Back to Portal' : 'Support & Guidelines'}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  {state && (
+                    <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                      {state.trainees.length} enrolled · {pendingLeavesCount + pendingAssignmentsCount} pending approvals
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowHelpTab((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      showHelpTab
+                        ? 'bg-[#1B365D] text-white border-[#1B365D]'
+                        : 'bg-white text-[#1B365D] border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    {showHelpTab ? 'Back to Portal' : 'Support & Guidelines'}
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="lg:col-span-4 relative min-h-[160px] lg:min-h-full bg-[#1B365D]">
+            <div className="lg:col-span-4 relative min-h-[168px] lg:min-h-full bg-[#1B365D]">
               {!campusImgError ? (
                 <img
                   src="/src/assets/images/diet_kullu_campus_1797401061121.jpg"
@@ -234,7 +251,7 @@ export default function App() {
                   <p className="text-sm font-semibold">DIET Kullu · Jarad, Bhunter, H.P.</p>
                 </div>
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-[#1B365D]/85 via-[#1B365D]/25 to-transparent flex items-end p-4">
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0F2342]/90 via-[#0F2342]/30 to-transparent flex items-end p-4">
                 <p className="text-xs text-white font-medium">
                   Jarad Campus · Tehsil Bhunter · District Kullu (H.P.)
                 </p>
@@ -244,13 +261,13 @@ export default function App() {
         </section>
 
         {/* Persistent Institutional Helpdesk Contact Strip */}
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+        <div className="bg-white border border-slate-200 rounded-xl px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
           <p className="text-slate-700">
             For any technical or academic query, contact:{' '}
             <span className="font-semibold text-[#1B365D]">
               Sh. Ajeet Bodh, Lecturer in English, DIET Kullu
             </span>{' '}
-            | Mobile / WhatsApp:{' '}
+            · Mobile / WhatsApp:{' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
               +91-9805170709
             </span>
@@ -258,7 +275,7 @@ export default function App() {
           <div className="flex items-center gap-3 shrink-0">
             <a
               href="tel:+919805170709"
-              className="inline-flex items-center gap-1 font-semibold text-[#1B365D] hover:underline"
+              className="inline-flex items-center gap-1 font-semibold text-[#1B365D] hover:underline whitespace-nowrap"
             >
               <Phone className="w-3.5 h-3.5" />
               Call
@@ -268,7 +285,7 @@ export default function App() {
               href="https://wa.me/919805170709"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
+              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline whitespace-nowrap"
             >
               <MessageCircle className="w-3.5 h-3.5" />
               WhatsApp
@@ -307,6 +324,10 @@ export default function App() {
             activeSection={facultySection}
             onSectionChange={setFacultySection}
             onRefreshState={setState}
+            onOpenAdminRoster={() => {
+              setRole('ADMIN');
+              setAdminSection('roster');
+            }}
           />
         ) : role === 'TRAINEE_PART_1' ? (
           <TraineePortal
@@ -315,6 +336,10 @@ export default function App() {
             activeSection={traineeSection}
             onSectionChange={setTraineeSection}
             onRefreshState={setState}
+            onOpenAdminRoster={() => {
+              setRole('ADMIN');
+              setAdminSection('roster');
+            }}
           />
         ) : (
           <TraineePortal
@@ -323,19 +348,23 @@ export default function App() {
             activeSection={traineeSection}
             onSectionChange={setTraineeSection}
             onRefreshState={setState}
+            onOpenAdminRoster={() => {
+              setRole('ADMIN');
+              setAdminSection('roster');
+            }}
           />
         )}
       </main>
 
       {/* Institutional Footer */}
       <footer className="bg-white border-t border-slate-200 mt-10">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-5 flex flex-col md:flex-row md:items-center md:justify-between gap-3 text-xs text-slate-600">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col md:flex-row md:items-center md:justify-between gap-3 text-xs text-slate-600">
           <div>
             <p className="font-semibold text-[#1B365D]">
               District Institute of Education and Training (DIET) Kullu, Jarad, District Kullu, Himachal Pradesh
             </p>
             <p className="mt-0.5">
-              For any technical or academic query, contact: Sh. Ajeet Bodh, Lecturer in English, DIET Kullu | Mobile / WhatsApp:{' '}
+              For any technical or academic query, contact: Sh. Ajeet Bodh, Lecturer in English, DIET Kullu · Mobile / WhatsApp:{' '}
               <a href="tel:+919805170709" className="font-mono font-semibold text-[#1B365D] hover:underline">
                 +91-9805170709
               </a>
@@ -344,7 +373,7 @@ export default function App() {
           <div className="flex items-center gap-4 shrink-0">
             <a
               href="tel:+919805170709"
-              className="inline-flex items-center gap-1 font-medium text-slate-700 hover:text-[#1B365D]"
+              className="inline-flex items-center gap-1 font-medium text-slate-700 hover:text-[#1B365D] whitespace-nowrap"
             >
               <Phone className="w-3.5 h-3.5" />
               Direct Call
@@ -353,7 +382,7 @@ export default function App() {
               href="https://wa.me/919805170709"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline"
+              className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline whitespace-nowrap"
             >
               <MessageCircle className="w-3.5 h-3.5" />
               WhatsApp Helpdesk

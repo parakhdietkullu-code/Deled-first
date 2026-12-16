@@ -129,6 +129,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ state })
         code: c.code,
         title: c.title,
         intMax: c.intMax,
+        enrolledCount: enrolled.length,
         total: enrolled.length || 1,
         verified,
         submitted,
@@ -156,10 +157,10 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ state })
   const verifiedAssignmentsCount = state.assignments.filter(
     (a) => traineeIds.has(a.traineeId) && a.status === 'Verified'
   ).length;
-  const totalAssignmentsCount = Math.max(
-    1,
-    state.assignments.filter((a) => traineeIds.has(a.traineeId)).length
-  );
+  const matchingAssignmentsCount = state.assignments.filter((a) =>
+    traineeIds.has(a.traineeId)
+  ).length;
+  const totalAssignmentsCount = Math.max(1, matchingAssignmentsCount);
 
   return (
     <div className="space-y-6">
@@ -227,12 +228,14 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ state })
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Assignments Verified</p>
+          <p className="text-xs text-slate-500">Assignments Approved</p>
           <p className="text-2xl font-bold text-[#1B365D] font-mono tabular-nums mt-1">
-            {Math.round((verifiedAssignmentsCount / totalAssignmentsCount) * 100)}%
+            {matchingAssignmentsCount > 0
+              ? `${Math.round((verifiedAssignmentsCount / totalAssignmentsCount) * 100)}%`
+              : '0%'}
           </p>
           <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
-            {verifiedAssignmentsCount} / {totalAssignmentsCount} evaluated
+            {verifiedAssignmentsCount} / {matchingAssignmentsCount} approved
           </p>
         </div>
       </div>
@@ -262,93 +265,104 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ state })
             )}
           </div>
 
-          <div className="w-full overflow-x-auto">
-            <svg
-              viewBox="0 0 640 230"
-              className="w-full min-w-[480px] h-56 select-none"
-              role="img"
-              aria-label="Daily Attendance Trend Chart"
-            >
-              {/* Horizontal Grid Lines */}
-              {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-                const y = 185 - ratio * 155;
-                const val = Math.round(maxTrendTotal * ratio);
-                return (
-                  <g key={ratio}>
-                    <line
-                      x1={40}
-                      y1={y}
-                      x2={620}
-                      y2={y}
-                      stroke="#E2E8F0"
-                      strokeDasharray="3 3"
-                    />
-                    <text
-                      x={32}
-                      y={y + 4}
-                      textAnchor="end"
-                      className="fill-slate-400 text-[10px] font-mono"
-                    >
-                      {val}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {dailyTrend.map((d, idx) => {
-                const slotW = 580 / Math.max(1, dailyTrend.length);
-                const barW = Math.min(28, slotW * 0.62);
-                const x = 44 + idx * slotW + (slotW - barW) / 2;
-                const scale = 155 / maxTrendTotal;
-
-                const hPresent = d.present * scale;
-                const hLate = d.late * scale;
-                const hHalf = d.halfOrLeave * scale;
-                const hAbsent = d.absent * scale;
-
-                const yPresent = 185 - hPresent;
-                const yLate = yPresent - hLate;
-                const yHalf = yLate - hHalf;
-                const yAbsent = yHalf - hAbsent;
-
-                const isHovered = activeDay?.date === d.date;
-
-                return (
-                  <g
-                    key={d.date}
-                    onMouseEnter={() => setHoveredDay(d.date)}
-                    onClick={() => setHoveredDay(d.date)}
-                    className="cursor-pointer"
-                  >
-                    {isHovered && (
-                      <rect
-                        x={x - 4}
-                        y={22}
-                        width={barW + 8}
-                        height={168}
-                        rx={6}
-                        fill="#F1F5F9"
+          {dailyTrend.length === 0 ? (
+            <div className="h-56 border border-dashed border-slate-200 rounded-lg bg-slate-50/70 flex flex-col items-center justify-center text-center px-6">
+              <p className="text-xs font-semibold text-slate-700">
+                No Daily Attendance Records Yet
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 max-w-sm">
+                Once trainees are enrolled and check in or out, daily attendance trends will populate automatically here.
+              </p>
+            </div>
+          ) : (
+            <div className="w-full overflow-x-auto">
+              <svg
+                viewBox="0 0 640 230"
+                className="w-full min-w-[480px] h-56 select-none"
+                role="img"
+                aria-label="Daily Attendance Trend Chart"
+              >
+                {/* Horizontal Grid Lines */}
+                {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+                  const y = 185 - ratio * 155;
+                  const val = Math.round(maxTrendTotal * ratio);
+                  return (
+                    <g key={ratio}>
+                      <line
+                        x1={40}
+                        y1={y}
+                        x2={620}
+                        y2={y}
+                        stroke="#E2E8F0"
+                        strokeDasharray="3 3"
                       />
-                    )}
-                    <rect x={x} y={yPresent} width={barW} height={hPresent} fill="#059669" rx={2} />
-                    <rect x={x} y={yLate} width={barW} height={hLate} fill="#D97706" />
-                    <rect x={x} y={yHalf} width={barW} height={hHalf} fill="#0284C7" />
-                    <rect x={x} y={yAbsent} width={barW} height={hAbsent} fill="#DC2626" rx={2} />
-                    <text
-                      x={x + barW / 2}
-                      y={205}
-                      textAnchor="middle"
-                      className={`text-[10px] font-mono ${
-                        isHovered ? 'fill-[#1B365D] font-bold' : 'fill-slate-500'
-                      }`}
+                      <text
+                        x={32}
+                        y={y + 4}
+                        textAnchor="end"
+                        className="fill-slate-400 text-[10px] font-mono"
+                      >
+                        {val}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {dailyTrend.map((d, idx) => {
+                  const slotW = 580 / Math.max(1, dailyTrend.length);
+                  const barW = Math.min(28, slotW * 0.62);
+                  const x = 44 + idx * slotW + (slotW - barW) / 2;
+                  const scale = 155 / maxTrendTotal;
+
+                  const hPresent = d.present * scale;
+                  const hLate = d.late * scale;
+                  const hHalf = d.halfOrLeave * scale;
+                  const hAbsent = d.absent * scale;
+
+                  const yPresent = 185 - hPresent;
+                  const yLate = yPresent - hLate;
+                  const yHalf = yLate - hHalf;
+                  const yAbsent = yHalf - hAbsent;
+
+                  const isHovered = activeDay?.date === d.date;
+
+                  return (
+                    <g
+                      key={d.date}
+                      onMouseEnter={() => setHoveredDay(d.date)}
+                      onClick={() => setHoveredDay(d.date)}
+                      className="cursor-pointer"
                     >
-                      {d.date.slice(5)}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
+                      {isHovered && (
+                        <rect
+                          x={x - 4}
+                          y={22}
+                          width={barW + 8}
+                          height={168}
+                          rx={6}
+                          fill="#F1F5F9"
+                        />
+                      )}
+                      <rect x={x} y={yPresent} width={barW} height={hPresent} fill="#059669" rx={2} />
+                      <rect x={x} y={yLate} width={barW} height={hLate} fill="#D97706" />
+                      <rect x={x} y={yHalf} width={barW} height={hHalf} fill="#0284C7" />
+                      <rect x={x} y={yAbsent} width={barW} height={hAbsent} fill="#DC2626" rx={2} />
+                      <text
+                        x={x + barW / 2}
+                        y={205}
+                        textAnchor="middle"
+                        className={`text-[10px] font-mono ${
+                          isHovered ? 'fill-[#1B365D] font-bold' : 'fill-slate-500'
+                        }`}
+                      >
+                        {d.date.slice(5)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 pt-1">
             <span className="inline-flex items-center gap-1.5">
@@ -539,10 +553,14 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({ state })
 
                 <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums mt-1.5">
                   <span>
-                    V:{c.verified} · S:{c.submitted} · R:{c.revision} · NS:{c.notSubmitted}
+                    {c.enrolledCount === 0
+                      ? '0 trainees enrolled'
+                      : `V:${c.verified} · S:${c.submitted} · R:${c.revision} · NS:${c.notSubmitted}`}
                   </span>
                   <span className="font-semibold text-slate-700">
-                    {Math.round(((c.verified + c.submitted) / c.total) * 100)}% Submitted
+                    {c.enrolledCount === 0
+                      ? '—'
+                      : `${Math.round(((c.verified + c.submitted) / c.total) * 100)}% Submitted`}
                   </span>
                 </div>
               </div>
