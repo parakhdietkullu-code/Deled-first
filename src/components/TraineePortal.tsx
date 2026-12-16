@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -7,6 +7,7 @@ import {
   Compass,
   FileText,
   GraduationCap,
+  LogOut,
   MapPin,
   MessageSquare,
   Navigation,
@@ -21,6 +22,7 @@ import type {
   LeaveType,
   Part1Component,
   PortalState,
+  TraineeSession,
 } from '../types.ts';
 import {
   evaluateTimeWindow,
@@ -40,9 +42,12 @@ import {
 interface TraineePortalProps {
   state: PortalState;
   year: 1 | 2;
+  traineeSession: TraineeSession;
   activeSection: string;
   onSectionChange: (section: string) => void;
   onRefreshState: (next: PortalState) => void;
+  onLogoutTrainee: () => void;
+  onOpenFacultyRoster?: () => void;
   onOpenAdminRoster?: () => void;
 }
 
@@ -58,23 +63,17 @@ const PART_1_COMPONENTS: Part1Component[] = [
 export const TraineePortal: React.FC<TraineePortalProps> = ({
   state,
   year,
+  traineeSession,
   activeSection,
   onSectionChange,
   onRefreshState,
+  onLogoutTrainee,
+  onOpenFacultyRoster,
   onOpenAdminRoster,
 }) => {
-  const yearTrainees = useMemo(
-    () => state.trainees.filter((t) => t.year === year),
-    [state.trainees, year]
-  );
-
-  const [selectedTraineeId, setSelectedTraineeId] = useState<string>(
-    yearTrainees[0]?.id || ''
-  );
-
   const trainee = useMemo(
-    () => yearTrainees.find((t) => t.id === selectedTraineeId) || yearTrainees[0],
-    [yearTrainees, selectedTraineeId]
+    () => state.trainees.find((t) => t.id === traineeSession.id),
+    [state.trainees, traineeSession.id]
   );
 
   // Simulator controls
@@ -122,6 +121,13 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
     lat: +(activeContext.target.lat + 0.00022).toFixed(6),
     lng: +(activeContext.target.lng + 0.00018).toFixed(6),
   }));
+
+  useEffect(() => {
+    setCoords({
+      lat: +(activeContext.target.lat + 0.00022).toFixed(6),
+      lng: +(activeContext.target.lng + 0.00018).toFixed(6),
+    });
+  }, [trainee?.id, activeContext.target.id, activeContext.target.lat, activeContext.target.lng]);
 
   const snapInsideGeofence = () => {
     setCoords({
@@ -373,16 +379,19 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
       (a) => a.traineeId === trainee.id && a.courseCode === courseCode
     );
     const note = (submissionNotes[courseCode] || '').trim();
-    const data = await apiSaveAssignments([
-      {
-        traineeId: trainee.id,
-        courseCode,
-        status: 'Submitted',
-        internalMarks: existing?.internalMarks ?? null,
-        remarks: note || `Submitted by ${trainee.name} for Admin approval`,
-        updatedBy: trainee.name,
-      },
-    ]);
+    const data = await apiSaveAssignments(
+      [
+        {
+          traineeId: trainee.id,
+          courseCode,
+          status: 'Submitted',
+          internalMarks: existing?.internalMarks ?? null,
+          remarks: note || `Submitted by ${trainee.name} for approval`,
+          updatedBy: trainee.name,
+        },
+      ],
+      'TRAINEE'
+    );
     setSubmittingCourse(null);
     if (data.ok && data.state) {
       onRefreshState(data.state);
@@ -407,7 +416,7 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
     { id: 'assignments', label: 'Courses & Assignments', icon: GraduationCap },
   ];
 
-  // Empty-state when no trainees are enrolled in this Part yet
+  // Fallback if signed-in trainee record was removed from roster
   if (!trainee) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-4">
@@ -416,22 +425,32 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
         </div>
         <div className="max-w-lg mx-auto space-y-1.5">
           <h2 className="text-lg font-bold text-[#1B365D] font-display">
-            No D.El.Ed. Part {year === 1 ? 'One (1st Year)' : 'Two (2nd Year)'} Trainees Enrolled
+            Trainee Profile Unavailable
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Pre-seeded sample trainees have been cleared. Enroll trainees individually or upload your official CSV/Excel roster inside the Admin Roster tab to activate check-ins, leave requests, and assignment submissions.
+            Your D.El.Ed. Part {year} profile is no longer listed in the enrolled roster. Please sign out or ask your Teacher / Faculty to re-enroll you and issue a password.
           </p>
         </div>
-        {onOpenAdminRoster && (
+        <div className="flex flex-wrap items-center justify-center gap-3">
           <button
             type="button"
-            onClick={onOpenAdminRoster}
+            onClick={onLogoutTrainee}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] transition-colors cursor-pointer"
           >
-            <UserPlus className="w-4 h-4" />
-            Enroll Trainees in Admin Roster
+            <LogOut className="w-4 h-4" />
+            Sign Out
           </button>
-        )}
+          {(onOpenFacultyRoster || onOpenAdminRoster) && (
+            <button
+              type="button"
+              onClick={onOpenFacultyRoster || onOpenAdminRoster}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <UserPlus className="w-4 h-4" />
+              Open Teacher Enrollment
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -440,45 +459,16 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Workspace Sidebar Rail */}
       <aside className="lg:col-span-3 bg-white border border-slate-200 rounded-xl p-3 lg:sticky lg:top-6 space-y-3">
-        <div className="px-2 pt-1 pb-2 border-b border-slate-100 space-y-2">
-          <div>
-            <p className="text-xs font-semibold text-[#1B365D]">
-              Trainee Workspace · Part {year}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {trainee.name} ({trainee.rollNo})
-            </p>
-          </div>
-
-          <label className="block text-[11px] font-medium text-slate-600">
-            Active Trainee Profile
-            <select
-              value={trainee.id}
-              onChange={(e) => {
-                const nextTr = yearTrainees.find((t) => t.id === e.target.value);
-                setSelectedTraineeId(e.target.value);
-                if (nextTr) {
-                  const ctx = getActiveTargetForTrainee(
-                    nextTr,
-                    simDate,
-                    state.geofences,
-                    state.internshipWindows
-                  );
-                  setCoords({
-                    lat: +(ctx.target.lat + 0.00022).toFixed(6),
-                    lng: +(ctx.target.lng + 0.00018).toFixed(6),
-                  });
-                }
-              }}
-              className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-            >
-              {yearTrainees.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.rollNo} — {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="px-2 pt-1 pb-2 border-b border-slate-100 space-y-1">
+          <p className="text-xs font-semibold text-[#1B365D]">
+            Trainee Workspace · Part {year}
+          </p>
+          <p className="text-xs font-bold text-slate-900 truncate">
+            {trainee.name}
+          </p>
+          <p className="text-[11px] font-mono text-slate-500">
+            Roll No: {trainee.rollNo} · Batch {trainee.batch}
+          </p>
         </div>
 
         <nav className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible">
@@ -503,22 +493,30 @@ export const TraineePortal: React.FC<TraineePortalProps> = ({
           })}
         </nav>
 
-        <div className="hidden lg:block pt-3 border-t border-slate-100 px-2 space-y-1.5 text-[11px] text-slate-600">
-          <div className="flex items-center justify-between">
+        <div className="pt-3 border-t border-slate-100 px-2 space-y-2 text-[11px] text-slate-600">
+          <div className="hidden lg:flex items-center justify-between">
             <span>Attendance Rate</span>
             <span className="font-mono font-bold text-[#1B365D] tabular-nums">
               {attendancePercentage}%
             </span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="hidden lg:flex items-center justify-between">
             <span>Leave Requests</span>
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
               {traineeLeaves.length}
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 pt-1 truncate" title={trainee.assignedSchoolName}>
+          <p className="hidden lg:block text-[11px] text-slate-500 truncate" title={trainee.assignedSchoolName}>
             School: {trainee.assignedSchoolName}
           </p>
+          <button
+            type="button"
+            onClick={onLogoutTrainee}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out / Lock
+          </button>
         </div>
       </aside>
 

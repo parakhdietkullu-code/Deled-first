@@ -34,18 +34,31 @@ const AUTH_PATH = path.join(DATA_DIR, 'diet_kullu_auth.json');
 interface AuthStore {
   adminPasswordHash?: string;
   facultyCredentials: Record<string, string>;
+  traineeCredentials: Record<string, string>;
 }
 
 interface SessionInfo {
-  role: 'ADMIN' | 'FACULTY';
+  role: 'ADMIN' | 'FACULTY' | 'TRAINEE';
   name: string;
   facultyId?: string;
+  traineeId?: string;
+  rollNo?: string;
+  year?: 1 | 2;
   loginId?: string;
   designation?: string;
   expiresAt: number;
 }
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+
+function generateTempPasswordServer(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += chars[crypto.randomInt(0, chars.length)];
+  }
+  return out;
+}
 
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -87,12 +100,16 @@ function loadAuthStore(): AuthStore {
           parsed.facultyCredentials && typeof parsed.facultyCredentials === 'object'
             ? parsed.facultyCredentials
             : {},
+        traineeCredentials:
+          parsed.traineeCredentials && typeof parsed.traineeCredentials === 'object'
+            ? parsed.traineeCredentials
+            : {},
       };
     }
   } catch (err) {
     console.error('Failed to read auth store, initializing clean store:', err);
   }
-  const initial: AuthStore = { facultyCredentials: {} };
+  const initial: AuthStore = { facultyCredentials: {}, traineeCredentials: {} };
   saveAuthStore(initial);
   return initial;
 }
@@ -197,6 +214,14 @@ async function startServer() {
   function revokeFacultySessions(facultyId: string): void {
     for (const [token, sess] of sessions.entries()) {
       if (sess.role === 'FACULTY' && sess.facultyId === facultyId) {
+        sessions.delete(token);
+      }
+    }
+  }
+
+  function revokeTraineeSessions(traineeId: string): void {
+    for (const [token, sess] of sessions.entries()) {
+      if (sess.role === 'TRAINEE' && sess.traineeId === traineeId) {
         sessions.delete(token);
       }
     }
@@ -391,6 +416,66 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/trainee/login', (req, res) => {
+    const { rollNo, password, year } = req.body as {
+      rollNo?: string;
+      password?: string;
+      year?: 1 | 2;
+    };
+    if (
+      typeof rollNo !== 'string' ||
+      !rollNo.trim() ||
+      typeof password !== 'string' ||
+      !password
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'Enter both Trainee Roll No. and Password issued by your Teacher.',
+      });
+      return;
+    }
+
+    const normalizedRoll = rollNo.trim().toLowerCase();
+    const member = state.trainees.find(
+      (t) => t.rollNo.toLowerCase() === normalizedRoll
+    );
+    const storedHash = member ? authStore.traineeCredentials[member.id] : undefined;
+
+    if (!member || !storedHash || !verifyPassword(password, storedHash)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Invalid Trainee Roll No. or Password.',
+      });
+      return;
+    }
+
+    if ((year === 1 || year === 2) && member.year !== year) {
+      res.status(403).json({
+        ok: false,
+        error: `Roll No. ${member.rollNo} belongs to D.El.Ed. Part ${member.year}. Please switch to Trainee – Part ${member.year}.`,
+      });
+      return;
+    }
+
+    const token = createSession({
+      role: 'TRAINEE',
+      name: member.name,
+      traineeId: member.id,
+      rollNo: member.rollNo,
+      year: member.year,
+    });
+    res.json({
+      ok: true,
+      token,
+      trainee: {
+        id: member.id,
+        rollNo: member.rollNo,
+        name: member.name,
+        year: member.year,
+      },
+    });
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     const token = extractBearerToken(req);
     if (token) sessions.delete(token);
@@ -556,6 +641,15 @@ async function startServer() {
       typeof lng !== 'number'
     ) {
       res.status(400).json({ ok: false, error: 'Missing or invalid attendance payload.' });
+      return;
+    }
+
+    const sess = getSession(req);
+    if (!sess || sess.role !== 'TRAINEE' || sess.traineeId !== traineeId) {
+      res.status(401).json({
+        ok: false,
+        error: 'Trainee password sign-in required to mark attendance.',
+      });
       return;
     }
 
@@ -863,8 +957,10 @@ async function startServer() {
     res.json({ ok: true, triggeredCount, state });
   });
 
-  app.post('/api/trainees/bulk', requireAdmin, (req, res) => {
-    const { trainees } = req.body as { trainees?: Array<Partial<Trainee>> };
+  app.post('/api/trainees/bulk', requireStaff, (req, res) => {
+    const { trainees } = req.body as {
+      trainees?: Array<Partial<Trainee> & { password?: string }>;
+    };
     if (!Array.isArray(trainees) || trainees.length === 0) {
       res.status(400).json({ ok: false, error: 'Provide at least one trainee record.' });
       return;
@@ -872,6 +968,23 @@ async function startServer() {
 
     let added = 0;
     let updated = 0;
+    const issuedCredentials: Array<{
+      id: string;
+      rollNo: string;
+      name: string;
+      year: 1 | 2;
+      password: string;
+    }> = [];
+
+    for (const raw of trainees) {
+      if (typeof raw.password === 'string' && raw.password.trim().length > 0 && raw.password.trim().length < 6) {
+        res.status(400).json({
+          ok: false,
+          error: `Password for ${raw.name || raw.rollNo || 'trainee'} must be at least 6 characters.`,
+        });
+        return;
+      }
+    }
 
     trainees.forEach((raw) => {
       if (!raw.rollNo || !raw.name) return;
@@ -926,6 +1039,11 @@ async function startServer() {
         }
       }
 
+      const providedPass =
+        typeof raw.password === 'string' && raw.password.trim().length >= 6
+          ? raw.password.trim()
+          : '';
+
       if (existing) {
         existing.name = String(raw.name).trim();
         existing.year = year;
@@ -937,13 +1055,35 @@ async function startServer() {
         existing.assignedSchoolName = schoolName;
         existing.schoolLat = schoolLat;
         existing.schoolLng = schoolLng;
+        if (providedPass) {
+          authStore.traineeCredentials[existing.id] = hashPassword(providedPass);
+          revokeTraineeSessions(existing.id);
+          issuedCredentials.push({
+            id: existing.id,
+            rollNo: existing.rollNo,
+            name: existing.name,
+            year: existing.year,
+            password: providedPass,
+          });
+        } else if (!authStore.traineeCredentials[existing.id]) {
+          const genPass = generateTempPasswordServer();
+          authStore.traineeCredentials[existing.id] = hashPassword(genPass);
+          issuedCredentials.push({
+            id: existing.id,
+            rollNo: existing.rollNo,
+            name: existing.name,
+            year: existing.year,
+            password: genPass,
+          });
+        }
         updated += 1;
       } else {
         const newId = `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const traineeName = String(raw.name).trim();
         state.trainees.push({
           id: newId,
           rollNo,
-          name: String(raw.name).trim(),
+          name: traineeName,
           year,
           batch: String(raw.batch || (year === 1 ? '2025-27' : '2024-26')),
           gender: raw.gender === 'Male' ? 'Male' : 'Female',
@@ -968,12 +1108,43 @@ async function startServer() {
               updatedBy: 'System Roster Import',
             });
           });
+        const assignedPass = providedPass || generateTempPasswordServer();
+        authStore.traineeCredentials[newId] = hashPassword(assignedPass);
+        issuedCredentials.push({
+          id: newId,
+          rollNo,
+          name: traineeName,
+          year,
+          password: assignedPass,
+        });
         added += 1;
       }
     });
 
     saveState(state);
-    res.json({ ok: true, added, updated, state });
+    saveAuthStore(authStore);
+    res.json({ ok: true, added, updated, issuedCredentials, state });
+  });
+
+  app.post('/api/trainees/:id/reset-password', requireStaff, (req, res) => {
+    const trainee = state.trainees.find((t) => t.id === req.params.id);
+    if (!trainee) {
+      res.status(404).json({ ok: false, error: 'Trainee record not found.' });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    const cleanPass = String(password || '').trim();
+    if (cleanPass.length < 6) {
+      res.status(400).json({
+        ok: false,
+        error: 'Trainee password must be at least 6 characters.',
+      });
+      return;
+    }
+    authStore.traineeCredentials[trainee.id] = hashPassword(cleanPass);
+    saveAuthStore(authStore);
+    revokeTraineeSessions(trainee.id);
+    res.json({ ok: true, state });
   });
 
   app.post('/api/trainees/allocate-school', requireAdmin, (req, res) => {
@@ -1032,7 +1203,10 @@ async function startServer() {
     state.leaves = state.leaves.filter((l) => l.traineeId !== id);
     state.internshipLogs = state.internshipLogs.filter((l) => l.traineeId !== id);
     state.breachLogs = state.breachLogs.filter((b) => b.traineeId !== id);
+    delete authStore.traineeCredentials[id];
+    revokeTraineeSessions(id);
     saveState(state);
+    saveAuthStore(authStore);
     res.json({ ok: true, state });
   });
 
@@ -1108,6 +1282,15 @@ async function startServer() {
       !payload.leaveType
     ) {
       res.status(400).json({ ok: false, error: 'All leave application fields are required.' });
+      return;
+    }
+
+    const sess = getSession(req);
+    if (!sess || sess.role !== 'TRAINEE' || sess.traineeId !== payload.traineeId) {
+      res.status(401).json({
+        ok: false,
+        error: 'Trainee password sign-in required to submit leave applications.',
+      });
       return;
     }
 
@@ -1236,14 +1419,20 @@ async function startServer() {
 
     const sess = getSession(req);
     const isStaff = sess && (sess.role === 'ADMIN' || sess.role === 'FACULTY');
-    const requiresStaffApproval = updates.some(
-      (u) => u.status !== 'Submitted' || (u.internalMarks !== null && u.internalMarks !== undefined)
-    );
+    const isAuthenticatedTraineeOwner =
+      sess &&
+      sess.role === 'TRAINEE' &&
+      updates.every(
+        (u) =>
+          u.traineeId === sess.traineeId &&
+          u.status === 'Submitted' &&
+          (u.internalMarks === null || u.internalMarks === undefined)
+      );
 
-    if (requiresStaffApproval && !isStaff) {
+    if (!isStaff && !isAuthenticatedTraineeOwner) {
       res.status(401).json({
         ok: false,
-        error: 'Admin or registered Faculty sign-in required to approve or grade assignments.',
+        error: 'Valid sign-in required to submit or approve assignments.',
       });
       return;
     }
@@ -1299,6 +1488,15 @@ async function startServer() {
       res.status(400).json({ ok: false, error: 'Trainee, date, and log notes are required.' });
       return;
     }
+    const sess = getSession(req);
+    if (!sess || sess.role !== 'TRAINEE' || sess.traineeId !== body.traineeId) {
+      res.status(401).json({
+        ok: false,
+        error: 'Trainee password sign-in required to record internship diary logs.',
+      });
+      return;
+    }
+
     const trainee = state.trainees.find((t) => t.id === body.traineeId);
     if (!trainee) {
       res.status(404).json({ ok: false, error: 'Trainee not found.' });

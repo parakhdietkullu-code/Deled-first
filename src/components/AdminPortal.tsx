@@ -50,6 +50,7 @@ import {
   apiDeleteTrainee,
   apiResetFacultyPassword,
   apiResetState,
+  apiResetTraineePassword,
   apiSaveAssignments,
   apiSaveGeofence,
   apiSendTestSms,
@@ -122,34 +123,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     gender: 'Female' as 'Female' | 'Male',
     mobile: '',
     email: '',
+    password: '',
   });
+  const [showTraineePass, setShowTraineePass] = useState(false);
   const [singleMsg, setSingleMsg] = useState<string | null>(null);
+  const [singleErr, setSingleErr] = useState<string | null>(null);
+  const [issuedTraineeCreds, setIssuedTraineeCreds] = useState<Array<{
+    rollNo: string;
+    name: string;
+    year: number;
+    password: string;
+  }> | null>(null);
+  const [copiedTraineeCreds, setCopiedTraineeCreds] = useState(false);
+  const [resetTraineeId, setResetTraineeId] = useState<string | null>(null);
+  const [resetTraineePass, setResetTraineePass] = useState('');
 
   const handleAddSingleTrainee = async (e: React.FormEvent) => {
     e.preventDefault();
     setSingleMsg(null);
+    setSingleErr(null);
+    setCopiedTraineeCreds(false);
+    const cleanPass = singleForm.password.trim();
+    if (cleanPass.length < 6) {
+      setSingleErr('Trainee password must be at least 6 characters.');
+      return;
+    }
     const yearNum: 1 | 2 = singleForm.year === '2' ? 2 : 1;
-    const data = await apiBulkTrainees([
-      {
-        rollNo: singleForm.rollNo.trim(),
-        name: singleForm.name.trim(),
-        year: yearNum,
-        batch: yearNum === 1 ? '2025-27' : '2024-26',
-        gender: singleForm.gender,
-        mobile: singleForm.mobile.trim() || '9816000000',
-        email:
-          singleForm.email.trim() ||
-          `${singleForm.rollNo.trim().toLowerCase()}@dietkullu.edu.in`,
-        assignedSchoolId: '',
-        assignedSchoolName: 'Not Allocated',
-        schoolLat: 0,
-        schoolLng: 0,
-      },
-    ]);
+    const data = await apiBulkTrainees(
+      [
+        {
+          rollNo: singleForm.rollNo.trim(),
+          name: singleForm.name.trim(),
+          year: yearNum,
+          batch: yearNum === 1 ? '2025-27' : '2024-26',
+          gender: singleForm.gender,
+          mobile: singleForm.mobile.trim() || '9816000000',
+          email:
+            singleForm.email.trim() ||
+            `${singleForm.rollNo.trim().toLowerCase()}@dietkullu.edu.in`,
+          assignedSchoolId: '',
+          assignedSchoolName: 'Not Allocated',
+          schoolLat: 0,
+          schoolLng: 0,
+          password: cleanPass,
+        },
+      ],
+      'ADMIN'
+    );
     if (data.ok && data.state) {
       onRefreshState(data.state);
+      setIssuedTraineeCreds(
+        data.issuedCredentials && data.issuedCredentials.length > 0
+          ? data.issuedCredentials
+          : [
+              {
+                rollNo: singleForm.rollNo.trim(),
+                name: singleForm.name.trim(),
+                year: yearNum,
+                password: cleanPass,
+              },
+            ]
+      );
       setSingleMsg(
-        `Enrolled ${singleForm.name.trim()} (${singleForm.rollNo.trim()}) into D.El.Ed. Part ${yearNum}. Allocate an internship school in the Internship School Allocation tab.`
+        `Enrolled ${singleForm.name.trim()} (${singleForm.rollNo.trim()}) into D.El.Ed. Part ${yearNum} with sign-in password.`
       );
       setSingleForm((prev) => ({
         ...prev,
@@ -157,7 +193,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         name: '',
         mobile: '',
         email: '',
+        password: '',
       }));
+    } else {
+      setSingleErr(data.error || 'Could not enroll trainee.');
     }
   };
 
@@ -169,8 +208,54 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  const handleResetTraineePass = async (tr: Trainee) => {
+    setSingleErr(null);
+    setUploadMsg(null);
+    setCopiedTraineeCreds(false);
+    const cleanPass = resetTraineePass.trim();
+    if (cleanPass.length < 6) {
+      setSingleErr('New trainee password must be at least 6 characters.');
+      return;
+    }
+    const data = await apiResetTraineePassword(tr.id, cleanPass, 'ADMIN');
+    if (data.ok) {
+      if (data.state) onRefreshState(data.state);
+      setIssuedTraineeCreds([
+        {
+          rollNo: tr.rollNo,
+          name: tr.name,
+          year: tr.year,
+          password: cleanPass,
+        },
+      ]);
+      setResetTraineeId(null);
+      setResetTraineePass('');
+      setUploadMsg(`Updated password for ${tr.name} (${tr.rollNo}).`);
+    } else {
+      setSingleErr(data.error || 'Could not reset trainee password.');
+    }
+  };
+
+  const handleCopyTraineeCreds = async () => {
+    if (!issuedTraineeCreds || issuedTraineeCreds.length === 0) return;
+    const text = issuedTraineeCreds
+      .map(
+        (c) =>
+          `DIET Kullu Trainee Login — Part ${c.year}\nName: ${c.name}\nRoll No.: ${c.rollNo}\nPassword: ${c.password}`
+      )
+      .join('\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTraineeCreds(true);
+    } catch {
+      setCopiedTraineeCreds(false);
+    }
+  };
+
   // CSV / Excel Bulk Upload State
-  const [parsedRoster, setParsedRoster] = useState<Array<Partial<Trainee>>>([]);
+  const [parsedRoster, setParsedRoster] = useState<
+    Array<Partial<Trainee> & { password?: string }>
+  >([]);
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
   const [rosterFilter, setRosterFilter] = useState('');
 
@@ -184,10 +269,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       const sheet = wb.Sheets[wb.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
 
-      const mapped: Array<Partial<Trainee>> = rows
+      const mapped: Array<Partial<Trainee> & { password?: string }> = rows
         .map((r) => {
           const yearRaw = String(r['Batch/Year'] || r['Year'] || '1');
           const year: 1 | 2 = yearRaw.includes('2') ? 2 : 1;
+          const rawPass = String(r['Password'] || r['password'] || '').trim();
           return {
             rollNo: String(r['Roll No.'] || r['Roll No'] || r['rollNo'] || '').trim(),
             name: String(r['Name'] || r['name'] || '').trim(),
@@ -205,13 +291,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             ).trim(),
             schoolLat: Number(r['School Lat'] || r['Lat'] || 0),
             schoolLng: Number(r['School Lng'] || r['Lng'] || 0),
+            ...(rawPass ? { password: rawPass } : {}),
           };
         })
         .filter((x) => x.rollNo && x.name);
 
       setParsedRoster(mapped);
       setUploadMsg(
-        `Parsed ${mapped.length} trainee rows from ${file.name}. Click "Import & Upsert Roster" to save.`
+        `Parsed ${mapped.length} trainee rows from ${file.name}. Click "Import & Upsert Roster" to save (blank Password cells get auto-generated passwords).`
       );
     } catch {
       setUploadMsg('Could not parse file. Please use the CSV/Excel template columns.');
@@ -227,6 +314,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         Gender: 'Female',
         'Mobile No.': '9816411001',
         Email: 'ananya.thakur@dietkullu.edu.in',
+        Password: 'ChangeMe101',
       },
       {
         'Roll No.': 'DE24-201',
@@ -235,6 +323,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         Gender: 'Female',
         'Mobile No.': '9816522001',
         Email: 'diksha.verma@dietkullu.edu.in',
+        Password: 'ChangeMe201',
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sample);
@@ -245,13 +334,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleCommitRoster = async () => {
     if (parsedRoster.length === 0) return;
-    const data = await apiBulkTrainees(parsedRoster);
+    setCopiedTraineeCreds(false);
+    const data = await apiBulkTrainees(parsedRoster, 'ADMIN');
     if (data.ok && data.state) {
       onRefreshState(data.state);
       setParsedRoster([]);
       setUploadMsg(
         `Roster synchronized: ${data.added} added, ${data.updated} updated.`
       );
+      if (data.issuedCredentials && data.issuedCredentials.length > 0) {
+        setIssuedTraineeCreds(data.issuedCredentials);
+      }
     }
   };
 
@@ -1634,6 +1727,69 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* TAB 3: ROSTER, SINGLE ENROLLMENT & CSV BULK UPLOAD */}
         {activeSection === 'roster' && (
           <div className="space-y-6">
+            {issuedTraineeCreds && issuedTraineeCreds.length > 0 && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-emerald-900 flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-emerald-700" />
+                      Issued Trainee Sign-In Credentials ({issuedTraineeCreds.length})
+                    </h3>
+                    <p className="text-xs text-emerald-800 mt-0.5">
+                      Provide these Roll No. and Password credentials so trainees can sign in to Part I or Part II.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCopyTraineeCreds}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedTraineeCreds ? 'Copied' : 'Copy Credentials'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIssuedTraineeCreds(null)}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-emerald-900 text-xs font-medium hover:bg-emerald-100 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <div className="overflow-x-auto bg-white border border-emerald-200 rounded-lg">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-emerald-100 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2 px-3">Roll No.</th>
+                        <th className="py-2 px-3">Trainee Name</th>
+                        <th className="py-2 px-3">Batch</th>
+                        <th className="py-2 px-3">Issued Password</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-emerald-100">
+                      {issuedTraineeCreds.map((cred) => (
+                        <tr key={cred.rollNo}>
+                          <td className="py-2 px-3 font-mono font-bold text-[#1B365D] select-all">
+                            {cred.rollNo}
+                          </td>
+                          <td className="py-2 px-3 font-medium text-slate-900">
+                            {cred.name}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            Part {cred.year}
+                          </td>
+                          <td className="py-2 px-3 font-mono font-bold text-emerald-800 select-all">
+                            {cred.password}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             {/* Single Trainee Enrollment Form */}
             <form
               onSubmit={handleAddSingleTrainee}
@@ -1645,7 +1801,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   Enroll Trainee (Individual Registration)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Register a D.El.Ed. Part I or Part II trainee directly into the institutional roster
+                  Register a D.El.Ed. Part I or Part II trainee and assign their sign-in password (registered Teachers can also enroll trainees in Faculty Portal)
                 </p>
               </div>
 
@@ -1732,6 +1888,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                   />
                 </label>
+                <div className="sm:col-span-2 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-700">
+                      Assign Trainee Password (min 6 chars)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSingleForm({
+                          ...singleForm,
+                          password: generateSecureCredentialPassword(),
+                        });
+                        setShowTraineePass(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B365D] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Generate Password
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      required
+                      minLength={6}
+                      type={showTraineePass ? 'text' : 'password'}
+                      value={singleForm.password}
+                      onChange={(e) =>
+                        setSingleForm({ ...singleForm, password: e.target.value })
+                      }
+                      placeholder="Enter or generate trainee password..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTraineePass((prev) => !prev)}
+                      aria-label={showTraineePass ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showTraineePass ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1743,6 +1945,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <Plus className="w-3.5 h-3.5" />
                     Add Trainee to Roster
                   </button>
+                  {singleErr && (
+                    <span className="text-xs font-medium text-red-700">{singleErr}</span>
+                  )}
                   {singleMsg && (
                     <span className="text-xs font-medium text-emerald-700">
                       {singleMsg}
@@ -1838,58 +2043,121 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="py-2.5 pr-3">Mobile</th>
                         <th className="py-2.5 pr-3">Internship School</th>
                         <th className="py-2.5 pr-3">School GPS</th>
-                        <th className="py-2.5 text-right">Remove</th>
+                        <th className="py-2.5 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs">
                       {filteredTrainees.map((t) => (
-                        <tr key={t.id} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 pr-3 font-mono font-semibold text-[#1B365D]">
-                            {t.rollNo}
-                          </td>
-                          <td className="py-2.5 pr-3 font-medium text-slate-900">
-                            {t.name}{' '}
-                            <span className="text-[11px] text-slate-500">
-                              ({t.gender[0]})
-                            </span>
-                          </td>
-                          <td className="py-2.5 pr-3 text-slate-600">
-                            Part {t.year} · {t.batch}
-                          </td>
-                          <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-700">
-                            +91-{t.mobile}
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            {t.assignedSchoolId ? (
-                              <span className="text-slate-700 font-medium">
-                                {t.assignedSchoolName}
+                        <React.Fragment key={t.id}>
+                          <tr className="hover:bg-slate-50/70">
+                            <td className="py-2.5 pr-3 font-mono font-semibold text-[#1B365D]">
+                              {t.rollNo}
+                            </td>
+                            <td className="py-2.5 pr-3 font-medium text-slate-900">
+                              {t.name}{' '}
+                              <span className="text-[11px] text-slate-500">
+                                ({t.gender[0]})
                               </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => onSectionChange('allocation')}
-                                className="text-amber-700 font-semibold hover:underline cursor-pointer"
-                              >
-                                Not Allocated (Assign)
-                              </button>
-                            )}
-                          </td>
-                          <td className="py-2.5 pr-3 font-mono tabular-nums text-[11px] text-slate-600">
-                            {t.assignedSchoolId && t.schoolLat !== 0
-                              ? `${t.schoolLat.toFixed(4)}, ${t.schoolLng.toFixed(4)}`
-                              : '—'}
-                          </td>
-                          <td className="py-2.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTrainee(t.id, t.name)}
-                              title="Remove trainee"
-                              className="text-red-600 hover:text-red-800 inline-flex items-center cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-600">
+                              Part {t.year} · {t.batch}
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-700">
+                              +91-{t.mobile}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              {t.assignedSchoolId ? (
+                                <span className="text-slate-700 font-medium">
+                                  {t.assignedSchoolName}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onSectionChange('allocation')}
+                                  className="text-amber-700 font-semibold hover:underline cursor-pointer"
+                                >
+                                  Not Allocated (Assign)
+                                </button>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono tabular-nums text-[11px] text-slate-600">
+                              {t.assignedSchoolId && t.schoolLat !== 0
+                                ? `${t.schoolLat.toFixed(4)}, ${t.schoolLng.toFixed(4)}`
+                                : '—'}
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <div className="inline-flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResetTraineeId(
+                                      resetTraineeId === t.id ? null : t.id
+                                    );
+                                    setResetTraineePass(
+                                      generateSecureCredentialPassword()
+                                    );
+                                  }}
+                                  className="text-xs font-semibold text-[#1B365D] hover:underline cursor-pointer whitespace-nowrap"
+                                >
+                                  Reset Password
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTrainee(t.id, t.name)}
+                                  title="Remove trainee"
+                                  className="text-red-600 hover:text-red-800 inline-flex items-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                          {resetTraineeId === t.id && (
+                            <tr>
+                              <td colSpan={7} className="pb-3 pt-1">
+                                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={resetTraineePass}
+                                    onChange={(e) =>
+                                      setResetTraineePass(e.target.value)
+                                    }
+                                    placeholder="New password for trainee (min 6 chars)"
+                                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setResetTraineePass(
+                                        generateSecureCredentialPassword()
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Generate
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResetTraineePass(t)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                                  >
+                                    Save & Issue
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResetTraineeId(null);
+                                      setResetTraineePass('');
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg text-xs text-slate-600 hover:underline cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -2907,7 +3175,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     Register Teacher / Faculty
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Create a teacher account and issue a Login ID & Password. Registered teachers can approve assignments, view attendance, and view Admin-approved leaves only (all other approvals remain with Admin).
+                    Create a teacher account and issue a Login ID & Password. Registered teachers can enroll trainees & issue trainee passwords, approve assignments, view attendance, and view Admin-approved leaves only (all other approvals remain with Admin).
                   </p>
                 </div>
 
@@ -3054,7 +3322,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     Registered Teachers & Faculty Directory ({state.faculty.length})
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Registered teachers sign in with Admin-issued credentials · Scope: Approve Assignments · View Attendance · View Approved Leaves Only
+                    Registered teachers sign in with Admin-issued credentials · Scope: Enroll Trainees & Passwords · Approve Assignments · View Attendance · Approved Leaves Only
                   </p>
                 </div>
 

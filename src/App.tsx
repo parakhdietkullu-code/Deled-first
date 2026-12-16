@@ -12,7 +12,13 @@ import {
   Shield,
   UserCheck,
 } from 'lucide-react';
-import type { AuthStatus, FacultySession, PortalState, UserRole } from './types.ts';
+import type {
+  AuthStatus,
+  FacultySession,
+  PortalState,
+  TraineeSession,
+  UserRole,
+} from './types.ts';
 import { TraineePortal } from './components/TraineePortal.tsx';
 import { FacultyPortal } from './components/FacultyPortal.tsx';
 import { AdminPortal } from './components/AdminPortal.tsx';
@@ -24,6 +30,7 @@ import {
   apiFetchState,
   apiGetAuthStatus,
   apiLogout,
+  apiTraineeLogin,
 } from './utils/portalApi.ts';
 
 export default function App() {
@@ -40,6 +47,7 @@ export default function App() {
   });
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [facultySession, setFacultySession] = useState<FacultySession | null>(null);
+  const [traineeSession, setTraineeSession] = useState<TraineeSession | null>(null);
 
   // Admin lock / first-run setup form
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
@@ -54,6 +62,13 @@ export default function App() {
   const [showFacLoginPass, setShowFacLoginPass] = useState(false);
   const [facAuthError, setFacAuthError] = useState<string | null>(null);
   const [facAuthBusy, setFacAuthBusy] = useState(false);
+
+  // Trainee login form (Roll No. + Teacher-issued Password)
+  const [trRollInput, setTrRollInput] = useState('');
+  const [trPassInput, setTrPassInput] = useState('');
+  const [showTrPass, setShowTrPass] = useState(false);
+  const [trAuthError, setTrAuthError] = useState<string | null>(null);
+  const [trAuthBusy, setTrAuthBusy] = useState(false);
 
   // Per-role sub-section state so top-bar nav links route cleanly
   const [showHelpTab, setShowHelpTab] = useState(false);
@@ -103,6 +118,7 @@ export default function App() {
     setShowHelpTab(false);
     setAdminAuthError(null);
     setFacAuthError(null);
+    setTrAuthError(null);
   };
 
   const handleAdminSetupSubmit = async (e: React.FormEvent) => {
@@ -169,6 +185,28 @@ export default function App() {
     setFacultySession(null);
     setFacPasswordInput('');
     setFacAuthError(null);
+  };
+
+  const handleTraineeLoginSubmit = async (e: React.FormEvent, targetYear: 1 | 2) => {
+    e.preventDefault();
+    setTrAuthError(null);
+    setTrAuthBusy(true);
+    const res = await apiTraineeLogin(trRollInput, trPassInput, targetYear);
+    setTrAuthBusy(false);
+    if (res.ok && res.trainee) {
+      setTraineeSession(res.trainee);
+      setTrPassInput('');
+      setTrRollInput('');
+    } else {
+      setTrAuthError(res.error || 'Invalid Trainee Roll No. or Password.');
+    }
+  };
+
+  const handleLogoutTrainee = async () => {
+    await apiLogout('TRAINEE');
+    setTraineeSession(null);
+    setTrPassInput('');
+    setTrAuthError(null);
   };
 
   const navigateQuick = (target: 'attendance' | 'academics' | 'calendar' | 'help') => {
@@ -317,13 +355,13 @@ export default function App() {
                         id: 'TRAINEE_PART_1' as const,
                         label: 'Trainee – Part I',
                         icon: GraduationCap,
-                        locked: false,
+                        locked: !traineeSession || traineeSession.year !== 1,
                       },
                       {
                         id: 'TRAINEE_PART_2' as const,
                         label: 'Trainee – Part II',
                         icon: Building2,
-                        locked: false,
+                        locked: !traineeSession || traineeSession.year !== 2,
                       },
                     ]
                   ).map((item) => {
@@ -671,30 +709,146 @@ export default function App() {
             }}
             onLogoutFaculty={handleLogoutFaculty}
           />
-        ) : role === 'TRAINEE_PART_1' ? (
-          <TraineePortal
-            state={state}
-            year={1}
-            activeSection={traineeSection}
-            onSectionChange={setTraineeSection}
-            onRefreshState={setState}
-            onOpenAdminRoster={() => {
-              setRole('ADMIN');
-              setAdminSection('roster');
-            }}
-          />
         ) : (
-          <TraineePortal
-            state={state}
-            year={2}
-            activeSection={traineeSection}
-            onSectionChange={setTraineeSection}
-            onRefreshState={setState}
-            onOpenAdminRoster={() => {
-              setRole('ADMIN');
-              setAdminSection('roster');
-            }}
-          />
+          (() => {
+            const targetYear: 1 | 2 = role === 'TRAINEE_PART_1' ? 1 : 2;
+            const partTraineesCount = state.trainees.filter(
+              (t) => t.year === targetYear
+            ).length;
+
+            if (!traineeSession || traineeSession.year !== targetYear) {
+              return (
+                <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-[#1B365D] text-white flex items-center justify-center shrink-0">
+                      <Lock className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-[#1B365D]">
+                        Trainee Portal (Part {targetYear === 1 ? 'I' : 'II'}) — Password Required
+                      </h2>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Enter your Roll No. and the Password issued by your Teacher / Faculty to unlock geo-fenced attendance, leave applications, internship diaries, and course assignments.
+                      </p>
+                    </div>
+                  </div>
+
+                  {traineeSession && traineeSession.year !== targetYear && (
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs text-slate-700">
+                      <span>
+                        Signed in as <strong>{traineeSession.name}</strong> (Part {traineeSession.year}).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleLogoutTrainee}
+                        className="font-semibold text-[#1B365D] hover:underline shrink-0 cursor-pointer"
+                      >
+                        Sign Out
+                      </button>
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => handleTraineeLoginSubmit(e, targetYear)}
+                    className="space-y-4"
+                  >
+                    <label className="block text-xs font-medium text-slate-700">
+                      Trainee Roll No.
+                      <input
+                        required
+                        type="text"
+                        value={trRollInput}
+                        onChange={(e) => setTrRollInput(e.target.value)}
+                        placeholder={targetYear === 1 ? 'e.g. DE25-101' : 'e.g. DE24-201'}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs font-mono"
+                      />
+                    </label>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          required
+                          type={showTrPass ? 'text' : 'password'}
+                          value={trPassInput}
+                          onChange={(e) => setTrPassInput(e.target.value)}
+                          placeholder="Enter password issued by your Teacher..."
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2.5 pr-9 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowTrPass((p) => !p)}
+                          aria-label={showTrPass ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        >
+                          {showTrPass ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {trAuthError && (
+                      <p className="text-xs font-medium text-red-700">{trAuthError}</p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={trAuthBusy}
+                      className="w-full py-2.5 px-4 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] disabled:opacity-50 cursor-pointer"
+                    >
+                      {trAuthBusy
+                        ? 'Signing In...'
+                        : `Unlock Trainee Part ${targetYear === 1 ? 'I' : 'II'} Portal`}
+                    </button>
+                  </form>
+
+                  <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      Part {targetYear} enrolled trainees:{' '}
+                      <strong className="font-mono text-slate-700">
+                        {partTraineesCount}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRole('FACULTY');
+                        setFacultySection('roster');
+                      }}
+                      className="font-semibold text-[#1B365D] hover:underline text-left sm:text-right cursor-pointer"
+                    >
+                      Teachers: Enroll Trainees & Issue Passwords
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <TraineePortal
+                state={state}
+                year={targetYear}
+                traineeSession={traineeSession}
+                activeSection={traineeSection}
+                onSectionChange={setTraineeSection}
+                onRefreshState={setState}
+                onLogoutTrainee={handleLogoutTrainee}
+                onOpenFacultyRoster={() => {
+                  setRole('FACULTY');
+                  setFacultySection('roster');
+                }}
+                onOpenAdminRoster={() => {
+                  setRole('ADMIN');
+                  setAdminSection('roster');
+                }}
+              />
+            );
+          })()
         )}
       </main>
 

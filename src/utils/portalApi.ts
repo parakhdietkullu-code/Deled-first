@@ -13,6 +13,7 @@ import type {
   PortalState,
   SmsLog,
   Trainee,
+  TraineeSession,
 } from '../types.ts';
 import {
   evaluateTimeWindow,
@@ -28,11 +29,20 @@ const STATIC_AUTH_KEY = 'diet_kullu_static_auth_v1';
 interface StaticAuthStore {
   adminPasswordHash?: string;
   facultyCredentials: Record<string, string>;
+  traineeCredentials: Record<string, string>;
 }
 
 // Active session tokens are kept strictly in JavaScript memory (never localStorage/sessionStorage).
 let adminToken: string | null = null;
 let facultyToken: string | null = null;
+let traineeToken: string | null = null;
+
+function generateTempPasswordLocal(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const buf = new Uint32Array(8);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join('');
+}
 
 async function sha256Hex(text: string): Promise<string> {
   const data = new TextEncoder().encode(text);
@@ -73,12 +83,16 @@ function loadStaticAuth(): StaticAuthStore {
           parsed.facultyCredentials && typeof parsed.facultyCredentials === 'object'
             ? parsed.facultyCredentials
             : {},
+        traineeCredentials:
+          parsed.traineeCredentials && typeof parsed.traineeCredentials === 'object'
+            ? parsed.traineeCredentials
+            : {},
       };
     }
   } catch {
     // ignore storage errors
   }
-  return { facultyCredentials: {} };
+  return { facultyCredentials: {}, traineeCredentials: {} };
 }
 
 function saveStaticAuth(store: StaticAuthStore): void {
@@ -142,17 +156,20 @@ function appendSmsLocal(
 
 let hasApiServer: boolean | null = null;
 
-function resolveAuthToken(authScope?: 'ADMIN' | 'FACULTY' | 'STAFF'): string | null {
+function resolveAuthToken(
+  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF' | 'TRAINEE'
+): string | null {
   if (authScope === 'ADMIN') return adminToken;
   if (authScope === 'FACULTY') return facultyToken;
-  if (authScope === 'STAFF') return adminToken || facultyToken;
+  if (authScope === 'STAFF') return facultyToken || adminToken;
+  if (authScope === 'TRAINEE') return traineeToken;
   return null;
 }
 
 async function tryServer<T>(
   url: string,
   options?: RequestInit,
-  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF'
+  authScope?: 'ADMIN' | 'FACULTY' | 'STAFF' | 'TRAINEE'
 ): Promise<{ handled: boolean; ok: boolean; status: number; data: T | null }> {
   if (hasApiServer === false) {
     return { handled: false, ok: false, status: 0, data: null };
@@ -374,7 +391,68 @@ export async function apiFacultyLogin(
   };
 }
 
-export async function apiLogout(role: 'ADMIN' | 'FACULTY'): Promise<void> {
+export async function apiTraineeLogin(
+  rollNo: string,
+  password: string,
+  year?: 1 | 2
+): Promise<{ ok: boolean; error?: string; trainee?: TraineeSession }> {
+  const cleanRoll = rollNo.trim();
+  if (!cleanRoll || !password) {
+    return {
+      ok: false,
+      error: 'Enter both Trainee Roll No. and Password issued by your Teacher.',
+    };
+  }
+
+  const srv = await tryServer<{
+    ok: boolean;
+    token?: string;
+    error?: string;
+    trainee?: TraineeSession;
+  }>('/api/auth/trainee/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rollNo: cleanRoll, password, year }),
+  });
+  if (srv.handled && srv.data) {
+    if (srv.ok && srv.data.token) {
+      traineeToken = srv.data.token;
+    }
+    return {
+      ok: Boolean(srv.ok && srv.data.ok),
+      error: srv.data.error,
+      trainee: srv.data.trainee,
+    };
+  }
+
+  const state = loadLocalState();
+  const auth = loadStaticAuth();
+  const member = state.trainees.find(
+    (t) => t.rollNo.toLowerCase() === cleanRoll.toLowerCase()
+  );
+  const storedHash = member ? auth.traineeCredentials[member.id] : undefined;
+  if (!member || !storedHash || !(await verifyPasswordLocal(password, storedHash))) {
+    return { ok: false, error: 'Invalid Trainee Roll No. or Password.' };
+  }
+  if ((year === 1 || year === 2) && member.year !== year) {
+    return {
+      ok: false,
+      error: `Roll No. ${member.rollNo} belongs to D.El.Ed. Part ${member.year}. Please switch to Trainee – Part ${member.year}.`,
+    };
+  }
+  traineeToken = 'static-trainee-session';
+  return {
+    ok: true,
+    trainee: {
+      id: member.id,
+      rollNo: member.rollNo,
+      name: member.name,
+      year: member.year,
+    },
+  };
+}
+
+export async function apiLogout(role: 'ADMIN' | 'FACULTY' | 'TRAINEE'): Promise<void> {
   await tryServer<{ ok: boolean }>(
     '/api/auth/logout',
     { method: 'POST' },
@@ -382,8 +460,10 @@ export async function apiLogout(role: 'ADMIN' | 'FACULTY'): Promise<void> {
   );
   if (role === 'ADMIN') {
     adminToken = null;
-  } else {
+  } else if (role === 'FACULTY') {
     facultyToken = null;
+  } else {
+    traineeToken = null;
   }
 }
 
@@ -646,11 +726,15 @@ export async function apiMarkAttendance(payload: {
     error?: string;
     distanceMeters?: number;
     state: PortalState;
-  }>('/api/attendance/mark', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  }>(
+    '/api/attendance/mark',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'TRAINEE'
+  );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
@@ -658,6 +742,13 @@ export async function apiMarkAttendance(payload: {
 
   // Static-host localStorage fallback
   const state = loadLocalState();
+  if (!traineeToken) {
+    return {
+      ok: false,
+      error: 'Trainee password sign-in required to mark attendance.',
+      state,
+    };
+  }
   const trainee = state.trainees.find((t) => t.id === payload.traineeId);
   if (!trainee) return { ok: false, error: 'Trainee not found.', state };
 
@@ -942,11 +1033,21 @@ export async function apiAbsenteeSweep(date: string): Promise<{
   return { ok: true, triggeredCount, state };
 }
 
-export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promise<{
+export async function apiBulkTrainees(
+  trainees: Array<Partial<Trainee> & { password?: string }>,
+  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'STAFF'
+): Promise<{
   ok: boolean;
   error?: string;
   added: number;
   updated: number;
+  issuedCredentials?: Array<{
+    id: string;
+    rollNo: string;
+    name: string;
+    year: 1 | 2;
+    password: string;
+  }>;
   state: PortalState;
 }> {
   const srv = await tryServer<{
@@ -954,6 +1055,13 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
     error?: string;
     added: number;
     updated: number;
+    issuedCredentials?: Array<{
+      id: string;
+      rollNo: string;
+      name: string;
+      year: 1 | 2;
+      password: string;
+    }>;
     state: PortalState;
   }>(
     '/api/trainees/bulk',
@@ -962,7 +1070,7 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ trainees }),
     },
-    'ADMIN'
+    actorRole
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
@@ -970,10 +1078,45 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
   }
 
   const state = loadLocalState();
+  if (!adminToken && !facultyToken) {
+    return {
+      ok: false,
+      error: 'Faculty or Admin sign-in required to enroll trainees.',
+      added: 0,
+      updated: 0,
+      state,
+    };
+  }
+
+  for (const raw of trainees) {
+    if (
+      typeof raw.password === 'string' &&
+      raw.password.trim().length > 0 &&
+      raw.password.trim().length < 6
+    ) {
+      return {
+        ok: false,
+        error: `Password for ${raw.name || raw.rollNo || 'trainee'} must be at least 6 characters.`,
+        added: 0,
+        updated: 0,
+        state,
+      };
+    }
+  }
+
   let added = 0;
   let updated = 0;
-  trainees.forEach((raw) => {
-    if (!raw.rollNo || !raw.name) return;
+  const issuedCredentials: Array<{
+    id: string;
+    rollNo: string;
+    name: string;
+    year: 1 | 2;
+    password: string;
+  }> = [];
+  const auth = loadStaticAuth();
+
+  for (const raw of trainees) {
+    if (!raw.rollNo || !raw.name) continue;
     const rollNo = String(raw.rollNo).trim();
     const year: 1 | 2 = Number(raw.year) === 2 ? 2 : 1;
     const rawSchoolName = String(raw.assignedSchoolName || '').trim();
@@ -1025,6 +1168,11 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
       }
     }
 
+    const providedPass =
+      typeof raw.password === 'string' && raw.password.trim().length >= 6
+        ? raw.password.trim()
+        : '';
+
     if (existing) {
       existing.name = String(raw.name).trim();
       existing.year = year;
@@ -1036,13 +1184,34 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
       existing.assignedSchoolName = schoolName;
       existing.schoolLat = schoolLat;
       existing.schoolLng = schoolLng;
+      if (providedPass) {
+        auth.traineeCredentials[existing.id] = await hashPasswordLocal(providedPass);
+        issuedCredentials.push({
+          id: existing.id,
+          rollNo: existing.rollNo,
+          name: existing.name,
+          year: existing.year,
+          password: providedPass,
+        });
+      } else if (!auth.traineeCredentials[existing.id]) {
+        const genPass = generateTempPasswordLocal();
+        auth.traineeCredentials[existing.id] = await hashPasswordLocal(genPass);
+        issuedCredentials.push({
+          id: existing.id,
+          rollNo: existing.rollNo,
+          name: existing.name,
+          year: existing.year,
+          password: genPass,
+        });
+      }
       updated += 1;
     } else {
       const newId = `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const traineeName = String(raw.name).trim();
       state.trainees.push({
         id: newId,
         rollNo,
-        name: String(raw.name).trim(),
+        name: traineeName,
         year,
         batch: String(raw.batch || (year === 1 ? '2025-27' : '2024-26')),
         gender: raw.gender === 'Male' ? 'Male' : 'Female',
@@ -1067,11 +1236,62 @@ export async function apiBulkTrainees(trainees: Array<Partial<Trainee>>): Promis
             updatedBy: 'System Roster Import',
           });
         });
+      const assignedPass = providedPass || generateTempPasswordLocal();
+      auth.traineeCredentials[newId] = await hashPasswordLocal(assignedPass);
+      issuedCredentials.push({
+        id: newId,
+        rollNo,
+        name: traineeName,
+        year,
+        password: assignedPass,
+      });
       added += 1;
     }
-  });
+  }
   saveLocalState(state);
-  return { ok: true, added, updated, state };
+  saveStaticAuth(auth);
+  return { ok: true, added, updated, issuedCredentials, state };
+}
+
+export async function apiResetTraineePassword(
+  id: string,
+  password: string,
+  actorRole: 'ADMIN' | 'FACULTY' | 'STAFF' = 'STAFF'
+): Promise<{ ok: boolean; error?: string; state: PortalState }> {
+  const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
+    `/api/trainees/${id}/reset-password`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    },
+    actorRole
+  );
+  if (srv.handled && srv.data) {
+    if (srv.data.state) saveLocalState(srv.data.state);
+    return srv.data;
+  }
+
+  const state = loadLocalState();
+  if (!adminToken && !facultyToken) {
+    return {
+      ok: false,
+      error: 'Faculty or Admin sign-in required to reset trainee password.',
+      state,
+    };
+  }
+  const trainee = state.trainees.find((t) => t.id === id);
+  if (!trainee) {
+    return { ok: false, error: 'Trainee record not found.', state };
+  }
+  const cleanPass = password.trim();
+  if (cleanPass.length < 6) {
+    return { ok: false, error: 'Trainee password must be at least 6 characters.', state };
+  }
+  const auth = loadStaticAuth();
+  auth.traineeCredentials[trainee.id] = await hashPasswordLocal(cleanPass);
+  saveStaticAuth(auth);
+  return { ok: true, state };
 }
 
 export async function apiAllocateInternshipSchool(payload: {
@@ -1148,6 +1368,9 @@ export async function apiDeleteTrainee(id: string): Promise<{
   state.leaves = state.leaves.filter((l) => l.traineeId !== id);
   state.internshipLogs = state.internshipLogs.filter((l) => l.traineeId !== id);
   state.breachLogs = state.breachLogs.filter((b) => b.traineeId !== id);
+  const auth = loadStaticAuth();
+  delete auth.traineeCredentials[id];
+  saveStaticAuth(auth);
   saveLocalState(state);
   return { ok: true, state };
 }
@@ -1248,13 +1471,21 @@ export async function apiSubmitLeave(payload: Partial<LeaveRequest>): Promise<{
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }
+    },
+    'TRAINEE'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
   }
   const state = loadLocalState();
+  if (!traineeToken) {
+    return {
+      ok: false,
+      error: 'Trainee password sign-in required to submit leave applications.',
+      state,
+    };
+  }
   const trainee = state.trainees.find((t) => t.id === payload.traineeId);
   if (!trainee || !payload.startDate || !payload.endDate || !payload.reason) {
     return { ok: false, error: 'Missing leave fields.', state };
@@ -1370,7 +1601,7 @@ export async function apiSaveAssignments(
     remarks?: string;
     updatedBy?: string;
   }>,
-  actorRole?: 'ADMIN' | 'FACULTY'
+  actorRole?: 'ADMIN' | 'FACULTY' | 'TRAINEE'
 ): Promise<{ ok: boolean; error?: string; state: PortalState }> {
   const srv = await tryServer<{ ok: boolean; error?: string; state: PortalState }>(
     '/api/assignments/bulk',
@@ -1393,6 +1624,13 @@ export async function apiSaveAssignments(
     return {
       ok: false,
       error: 'Admin or registered Faculty sign-in required to approve or grade assignments.',
+      state,
+    };
+  }
+  if (!requiresStaffApproval && !adminToken && !facultyToken && !traineeToken) {
+    return {
+      ok: false,
+      error: 'Trainee password sign-in required to submit assignments.',
       state,
     };
   }
@@ -1439,13 +1677,21 @@ export async function apiSubmitInternshipLog(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }
+    },
+    'TRAINEE'
   );
   if (srv.handled && srv.data) {
     if (srv.data.state) saveLocalState(srv.data.state);
     return srv.data;
   }
   const state = loadLocalState();
+  if (!traineeToken) {
+    return {
+      ok: false,
+      error: 'Trainee password sign-in required to record internship diary logs.',
+      state,
+    };
+  }
   const trainee = state.trainees.find((t) => t.id === payload.traineeId);
   if (trainee && payload.date && payload.notes) {
     state.internshipLogs.unshift({

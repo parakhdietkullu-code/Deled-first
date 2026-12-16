@@ -211,6 +211,13 @@ export interface FacultySession {
   designation: string;
 }
 
+export interface TraineeSession {
+  id: string;
+  rollNo: string;
+  name: string;
+  year: 1 | 2;
+}
+
 export interface AuthStatus {
   adminConfigured: boolean;
   adminEnvLocked: boolean;

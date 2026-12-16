@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   BarChart3,
   Calendar,
@@ -6,15 +7,33 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
   FileCheck2,
+  KeyRound,
   LogOut,
+  Plus,
+  RefreshCw,
   Save,
+  Upload,
   UserPlus,
+  Users,
 } from 'lucide-react';
-import type { AssignmentStatus, FacultySession, PortalState } from '../types.ts';
+import type {
+  AssignmentStatus,
+  FacultySession,
+  PortalState,
+  Trainee,
+} from '../types.ts';
 import { formatMinutesTo12h } from '../utils/attendanceUtils.ts';
 import { AnalyticsDashboard } from './AnalyticsDashboard.tsx';
-import { apiSaveAssignments } from '../utils/portalApi.ts';
+import {
+  apiBulkTrainees,
+  apiResetTraineePassword,
+  apiSaveAssignments,
+} from '../utils/portalApi.ts';
 
 interface FacultyPortalProps {
   state: PortalState;
@@ -26,17 +45,272 @@ interface FacultyPortalProps {
   onLogoutFaculty: () => void;
 }
 
+function generateSecureTraineePassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789@#';
+  const buf = new Uint32Array(8);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join('');
+}
+
 export const FacultyPortal: React.FC<FacultyPortalProps> = ({
   state,
   facultySession,
   activeSection,
   onSectionChange,
   onRefreshState,
-  onOpenAdminRoster,
   onLogoutFaculty,
 }) => {
   const [selectedDate, setSelectedDate] = useState<string>('2026-12-16');
   const [liveYearFilter, setLiveYearFilter] = useState<'ALL' | 1 | 2>('ALL');
+
+  // Trainee Enrollment & Password Issuance State (Teacher Authority)
+  const [traineeForm, setTraineeForm] = useState({
+    rollNo: '',
+    name: '',
+    year: '1' as '1' | '2',
+    gender: 'Female' as 'Female' | 'Male',
+    mobile: '',
+    email: '',
+    password: '',
+  });
+  const [showTraineePass, setShowTraineePass] = useState(false);
+  const [enrollError, setEnrollError] = useState<string | null>(null);
+  const [enrollNotice, setEnrollNotice] = useState<string | null>(null);
+  const [issuedTraineeCreds, setIssuedTraineeCreds] = useState<Array<{
+    rollNo: string;
+    name: string;
+    year: number;
+    password: string;
+  }> | null>(null);
+  const [copiedTraineeCreds, setCopiedTraineeCreds] = useState(false);
+  const [parsedRoster, setParsedRoster] = useState<
+    Array<Partial<Trainee> & { password?: string }>
+  >([]);
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [rosterFilter, setRosterFilter] = useState('');
+  const [resetTraineeId, setResetTraineeId] = useState<string | null>(null);
+  const [resetTraineePass, setResetTraineePass] = useState('');
+
+  const handleEnrollTrainee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEnrollError(null);
+    setEnrollNotice(null);
+    setCopiedTraineeCreds(false);
+
+    const cleanRoll = traineeForm.rollNo.trim();
+    const cleanName = traineeForm.name.trim();
+    const cleanPass = traineeForm.password.trim();
+    if (!cleanRoll || !cleanName) {
+      setEnrollError('Roll No. and Trainee Name are required.');
+      return;
+    }
+    if (cleanPass.length < 6) {
+      setEnrollError('Trainee password must be at least 6 characters.');
+      return;
+    }
+
+    const yearNum: 1 | 2 = traineeForm.year === '2' ? 2 : 1;
+    const data = await apiBulkTrainees(
+      [
+        {
+          rollNo: cleanRoll,
+          name: cleanName,
+          year: yearNum,
+          batch: yearNum === 1 ? '2025-27' : '2024-26',
+          gender: traineeForm.gender,
+          mobile: traineeForm.mobile.trim() || '9816000000',
+          email:
+            traineeForm.email.trim() ||
+            `${cleanRoll.toLowerCase()}@dietkullu.edu.in`,
+          assignedSchoolId: '',
+          assignedSchoolName: 'Not Allocated',
+          schoolLat: 0,
+          schoolLng: 0,
+          password: cleanPass,
+        },
+      ],
+      'FACULTY'
+    );
+
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setIssuedTraineeCreds(
+        data.issuedCredentials && data.issuedCredentials.length > 0
+          ? data.issuedCredentials
+          : [
+              {
+                rollNo: cleanRoll,
+                name: cleanName,
+                year: yearNum,
+                password: cleanPass,
+              },
+            ]
+      );
+      setEnrollNotice(
+        `Enrolled ${cleanName} (${cleanRoll}) into Part ${yearNum} and issued sign-in password.`
+      );
+      setTraineeForm((prev) => ({
+        ...prev,
+        rollNo: '',
+        name: '',
+        mobile: '',
+        email: '',
+        password: '',
+      }));
+    } else {
+      setEnrollError(data.error || 'Could not enroll trainee.');
+    }
+  };
+
+  const handleTraineeFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadMsg(null);
+    setEnrollError(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
+
+      const mapped: Array<Partial<Trainee> & { password?: string }> = rows
+        .map((r) => {
+          const yearRaw = String(r['Batch/Year'] || r['Year'] || '1');
+          const year: 1 | 2 = yearRaw.includes('2') ? 2 : 1;
+          const rawPass = String(r['Password'] || r['password'] || '').trim();
+          return {
+            rollNo: String(r['Roll No.'] || r['Roll No'] || r['rollNo'] || '').trim(),
+            name: String(r['Name'] || r['name'] || '').trim(),
+            year,
+            batch: String(r['Batch'] || (year === 1 ? '2025-27' : '2024-26')),
+            gender: (
+              String(r['Gender'] || 'Female').toLowerCase() === 'male'
+                ? 'Male'
+                : 'Female'
+            ) as 'Male' | 'Female',
+            mobile: String(r['Mobile No.'] || r['Mobile'] || r['mobile'] || ''),
+            email: String(r['Email'] || r['email'] || ''),
+            assignedSchoolName: String(
+              r['Assigned Internship School'] || r['School'] || ''
+            ).trim(),
+            schoolLat: Number(r['School Lat'] || r['Lat'] || 0),
+            schoolLng: Number(r['School Lng'] || r['Lng'] || 0),
+            ...(rawPass ? { password: rawPass } : {}),
+          };
+        })
+        .filter((x) => x.rollNo && x.name);
+
+      setParsedRoster(mapped);
+      setUploadMsg(
+        `Parsed ${mapped.length} trainee rows from ${file.name}. Rows without a Password column will get auto-generated passwords upon import.`
+      );
+    } catch {
+      setUploadMsg('Could not parse file. Please use the CSV/Excel template columns.');
+    }
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const sample = [
+      {
+        'Roll No.': 'DE25-101',
+        Name: 'Ananya Thakur',
+        'Batch/Year': '1',
+        Gender: 'Female',
+        'Mobile No.': '9816411001',
+        Email: 'ananya.thakur@dietkullu.edu.in',
+        Password: 'ChangeMe101',
+      },
+      {
+        'Roll No.': 'DE24-201',
+        Name: 'Diksha Verma',
+        'Batch/Year': '2',
+        Gender: 'Female',
+        'Mobile No.': '9816522001',
+        Email: 'diksha.verma@dietkullu.edu.in',
+        Password: 'ChangeMe201',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sample);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Roster Template');
+    XLSX.writeFile(wb, 'DIET_Kullu_Trainee_Roster_Template.csv');
+  };
+
+  const handleCommitRoster = async () => {
+    if (parsedRoster.length === 0) return;
+    setEnrollError(null);
+    setCopiedTraineeCreds(false);
+    const data = await apiBulkTrainees(parsedRoster, 'FACULTY');
+    if (data.ok && data.state) {
+      onRefreshState(data.state);
+      setParsedRoster([]);
+      setUploadMsg(
+        `Roster synchronized: ${data.added} added, ${data.updated} updated.`
+      );
+      if (data.issuedCredentials && data.issuedCredentials.length > 0) {
+        setIssuedTraineeCreds(data.issuedCredentials);
+      }
+    } else {
+      setEnrollError(data.error || 'Could not import trainee roster.');
+    }
+  };
+
+  const handleResetTraineePass = async (tr: Trainee) => {
+    setEnrollError(null);
+    setEnrollNotice(null);
+    setCopiedTraineeCreds(false);
+    const cleanPass = resetTraineePass.trim();
+    if (cleanPass.length < 6) {
+      setEnrollError('New trainee password must be at least 6 characters.');
+      return;
+    }
+    const data = await apiResetTraineePassword(tr.id, cleanPass, 'FACULTY');
+    if (data.ok) {
+      if (data.state) onRefreshState(data.state);
+      setIssuedTraineeCreds([
+        {
+          rollNo: tr.rollNo,
+          name: tr.name,
+          year: tr.year,
+          password: cleanPass,
+        },
+      ]);
+      setResetTraineeId(null);
+      setResetTraineePass('');
+      setEnrollNotice(
+        `Updated sign-in password for ${tr.name} (${tr.rollNo}). Share the new credentials below.`
+      );
+    } else {
+      setEnrollError(data.error || 'Could not reset trainee password.');
+    }
+  };
+
+  const handleCopyTraineeCreds = async () => {
+    if (!issuedTraineeCreds || issuedTraineeCreds.length === 0) return;
+    const text = issuedTraineeCreds
+      .map(
+        (c) =>
+          `DIET Kullu Trainee Login — Part ${c.year}\nName: ${c.name}\nRoll No.: ${c.rollNo}\nPassword: ${c.password}`
+      )
+      .join('\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTraineeCreds(true);
+    } catch {
+      setCopiedTraineeCreds(false);
+    }
+  };
+
+  const filteredTrainees = useMemo(() => {
+    const q = rosterFilter.toLowerCase().trim();
+    if (!q) return state.trainees;
+    return state.trainees.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.rollNo.toLowerCase().includes(q) ||
+        t.assignedSchoolName.toLowerCase().includes(q)
+    );
+  }, [state.trainees, rosterFilter]);
 
   // Assignment Submission Approval Queue State
   const [submissionFilter, setSubmissionFilter] = useState<
@@ -228,6 +502,12 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
   const tabs = [
     { id: 'overview', label: 'Attendance & Live View', icon: BarChart3 },
     {
+      id: 'roster',
+      label: 'Enroll Trainees & Passwords',
+      count: state.trainees.length,
+      icon: UserPlus,
+    },
+    {
       id: 'assignments',
       label: 'Approve Assignments',
       count: pendingAssignmentsCount,
@@ -260,7 +540,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
             <span className="font-mono">{facultySession.loginId}</span>
           </p>
           <p className="text-[10px] text-slate-500 mt-1">
-            Role: Approve Assignments · View Attendance · Approved Leaves Only
+            Role: Enroll Trainees & Passwords · Approve Assignments · View Attendance · Approved Leaves Only
           </p>
         </div>
 
@@ -316,14 +596,14 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
               {approvedLeaves.length}
             </span>
           </div>
-          {state.trainees.length === 0 && onOpenAdminRoster && (
+          {state.trainees.length === 0 && activeSection !== 'roster' && (
             <button
               type="button"
-              onClick={onOpenAdminRoster}
+              onClick={() => onSectionChange('roster')}
               className="mt-1 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              Admin Trainee Roster
+              Enroll Trainees & Passwords
             </button>
           )}
           <button
@@ -383,8 +663,16 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
               {dailyRoster.length === 0 ? (
                 <div className="py-10 text-center space-y-3">
                   <p className="text-xs text-slate-500">
-                    No trainees enrolled yet. Admin can enroll trainees in the Admin Roster.
+                    No trainees enrolled yet. Use Enroll Trainees & Passwords to add trainees and issue their login passwords.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => onSectionChange('roster')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Enroll Trainees & Issue Passwords
+                  </button>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -457,7 +745,389 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
           </div>
         )}
 
-        {/* TAB 2: APPROVED LEAVES ONLY (READ-ONLY) */}
+        {/* TAB 2: ENROLL TRAINEES & ISSUE PASSWORDS (TEACHER AUTHORITY) */}
+        {activeSection === 'roster' && (
+          <div className="space-y-6">
+            {issuedTraineeCreds && issuedTraineeCreds.length > 0 && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-emerald-900 flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-emerald-700" />
+                      Issued Trainee Sign-In Credentials ({issuedTraineeCreds.length}) — Share with Trainee
+                    </h3>
+                    <p className="text-xs text-emerald-800 mt-0.5">
+                      Trainees must enter their Roll No. and Password below to unlock the Part I or Part II Trainee Portal.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCopyTraineeCreds}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedTraineeCreds ? 'Copied' : 'Copy Credentials'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIssuedTraineeCreds(null)}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-emerald-900 text-xs font-medium hover:bg-emerald-100 cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto bg-white border border-emerald-200 rounded-lg">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-emerald-100 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2 px-3">Roll No.</th>
+                        <th className="py-2 px-3">Trainee Name</th>
+                        <th className="py-2 px-3">Batch</th>
+                        <th className="py-2 px-3">Issued Password</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-emerald-100">
+                      {issuedTraineeCreds.map((cred) => (
+                        <tr key={cred.rollNo}>
+                          <td className="py-2 px-3 font-mono font-bold text-[#1B365D] select-all">
+                            {cred.rollNo}
+                          </td>
+                          <td className="py-2 px-3 font-medium text-slate-900">
+                            {cred.name}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            Part {cred.year}
+                          </td>
+                          <td className="py-2 px-3 font-mono font-bold text-emerald-800 select-all">
+                            {cred.password}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Individual Trainee Enrollment Form */}
+            <form
+              onSubmit={handleEnrollTrainee}
+              className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+            >
+              <div>
+                <h2 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                  <UserPlus className="w-4 h-4" />
+                  Enroll Trainee & Issue Password
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Register a D.El.Ed. Part I or Part II trainee and assign the password they will use to unlock the Trainee Portal
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label className="text-xs font-medium text-slate-700">
+                  Roll No.
+                  <input
+                    required
+                    type="text"
+                    value={traineeForm.rollNo}
+                    onChange={(e) =>
+                      setTraineeForm({ ...traineeForm, rollNo: e.target.value })
+                    }
+                    placeholder="e.g. DE25-101"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Full Name
+                  <input
+                    required
+                    type="text"
+                    value={traineeForm.name}
+                    onChange={(e) =>
+                      setTraineeForm({ ...traineeForm, name: e.target.value })
+                    }
+                    placeholder="Trainee full name"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  D.El.Ed. Year
+                  <select
+                    value={traineeForm.year}
+                    onChange={(e) =>
+                      setTraineeForm({
+                        ...traineeForm,
+                        year: e.target.value as '1' | '2',
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="1">Part I (1st Year · 2025-27)</option>
+                    <option value="2">Part II (2nd Year · 2024-26)</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Gender
+                  <select
+                    value={traineeForm.gender}
+                    onChange={(e) =>
+                      setTraineeForm({
+                        ...traineeForm,
+                        gender: e.target.value as 'Female' | 'Male',
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="Female">Female</option>
+                    <option value="Male">Male</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Mobile No.
+                  <input
+                    type="tel"
+                    value={traineeForm.mobile}
+                    onChange={(e) =>
+                      setTraineeForm({ ...traineeForm, mobile: e.target.value })
+                    }
+                    placeholder="10-digit mobile"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  Email (Optional)
+                  <input
+                    type="email"
+                    value={traineeForm.email}
+                    onChange={(e) =>
+                      setTraineeForm({ ...traineeForm, email: e.target.value })
+                    }
+                    placeholder="name@dietkullu.edu.in"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-700">
+                      Assign Trainee Password (min 6 chars)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTraineeForm({
+                          ...traineeForm,
+                          password: generateSecureTraineePassword(),
+                        });
+                        setShowTraineePass(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1B365D] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Generate Password
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      required
+                      minLength={6}
+                      type={showTraineePass ? 'text' : 'password'}
+                      value={traineeForm.password}
+                      onChange={(e) =>
+                        setTraineeForm({ ...traineeForm, password: e.target.value })
+                      }
+                      placeholder="Enter or generate password for trainee..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTraineePass((prev) => !prev)}
+                      aria-label={showTraineePass ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showTraineePass ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Enroll Trainee & Issue Password
+                </button>
+                {enrollError && (
+                  <span className="text-xs font-medium text-red-700">{enrollError}</span>
+                )}
+                {enrollNotice && (
+                  <span className="text-xs font-medium text-emerald-700">
+                    {enrollNotice}
+                  </span>
+                )}
+              </div>
+            </form>
+
+            {/* Bulk Upload & Enrolled Directory with Inline Password Reset */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[#1B365D] flex items-center gap-2">
+                    <Users className="w-4 h-4" />
+                    Bulk Roster Upload & Trainee Password Management
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    CSV/Excel columns: Roll No., Name, Batch/Year, Gender, Mobile No., Email, Password (optional — auto-generated if blank)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download CSV Template
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 py-3 border-y border-slate-100">
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  Select CSV or Excel File
+                  <input
+                    type="file"
+                    accept=".csv,.xlsx,.xls"
+                    onChange={handleTraineeFileUpload}
+                    className="sr-only"
+                  />
+                </label>
+
+                {parsedRoster.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCommitRoster}
+                    className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    Import & Issue Passwords ({parsedRoster.length})
+                  </button>
+                )}
+
+                {uploadMsg && (
+                  <span className="text-xs font-medium text-slate-700">{uploadMsg}</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <input
+                  type="text"
+                  value={rosterFilter}
+                  onChange={(e) => setRosterFilter(e.target.value)}
+                  placeholder="Search by Roll No., Trainee Name, or Allocated School..."
+                  className="w-full max-w-md rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+                <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
+                  {filteredTrainees.length} trainees
+                </span>
+              </div>
+
+              {filteredTrainees.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  {state.trainees.length === 0
+                    ? 'No trainees enrolled yet. Enroll individual trainees above or upload a CSV/Excel roster.'
+                    : 'No trainees match your search filter.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredTrainees.map((t) => (
+                    <div key={t.id} className="py-3 space-y-2 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-slate-900">
+                            <span className="font-mono text-[#1B365D] mr-2">
+                              {t.rollNo}
+                            </span>
+                            {t.name}{' '}
+                            <span className="text-[11px] text-slate-500 font-normal">
+                              ({t.gender[0]}) · Part {t.year} ({t.batch})
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-600 mt-0.5 font-mono tabular-nums">
+                            Mobile: +91-{t.mobile} · School:{' '}
+                            {t.assignedSchoolId ? t.assignedSchoolName : 'Not Allocated Yet'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTraineeId(resetTraineeId === t.id ? null : t.id);
+                              setResetTraineePass(generateSecureTraineePassword());
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            Reset Password
+                          </button>
+                        </div>
+                      </div>
+
+                      {resetTraineeId === t.id && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <input
+                            type="text"
+                            value={resetTraineePass}
+                            onChange={(e) => setResetTraineePass(e.target.value)}
+                            placeholder="New trainee password (min 6 chars)"
+                            className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setResetTraineePass(generateSecureTraineePassword())
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Generate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResetTraineePass(t)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1B365D] text-white text-xs font-semibold hover:bg-[#122542] cursor-pointer"
+                          >
+                            Save & Issue
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTraineeId(null);
+                              setResetTraineePass('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg text-xs text-slate-600 hover:underline cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: APPROVED LEAVES ONLY (READ-ONLY) */}
         {activeSection === 'leaves' && (
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -525,7 +1195,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
           </div>
         )}
 
-        {/* TAB 3: ASSIGNMENT APPROVALS & INTERNAL MARKS MATRIX */}
+        {/* TAB 4: ASSIGNMENT APPROVALS & INTERNAL MARKS MATRIX */}
         {activeSection === 'assignments' && (
           <div className="space-y-6">
             {/* Quick Assignment Submission Approval Queue */}
@@ -801,7 +1471,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
 
               {matrixTrainees.length === 0 ? (
                 <p className="text-xs text-slate-500 py-10 text-center">
-                  No Part {matrixYear} trainees enrolled yet. Admin can enroll trainees in the Admin Roster to manage their course assignments.
+                  No Part {matrixYear} trainees enrolled yet. Use Enroll Trainees & Passwords to add trainees first.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
@@ -893,7 +1563,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({
           </div>
         )}
 
-        {/* TAB 4: INTERNSHIP DIARIES (READ-ONLY VIEW FOR FACULTY) */}
+        {/* TAB 5: INTERNSHIP DIARIES (READ-ONLY VIEW FOR FACULTY) */}
         {activeSection === 'internship' && (
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div>
